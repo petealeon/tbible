@@ -113,9 +113,11 @@ uint32 index length    + TBI bytes
 
 The manifest records format, version, ID, name, source, license, section sizes,
 and per-section SHA-256 hashes. The catalog records one SHA-256 over the whole
-compressed file. `packs.VerifyAndInstall` checks the whole-file hash first,
-then decodes and checks section hashes, then writes to a temporary file in the
-destination directory and renames it atomically. A failed install never
+compressed file. `packs.ReadHeader` stops after the manifest so listing a pack
+does not decompress or hash its payload; `Read` and `packs.VerifyAndInstall`
+still check every section. `packs.VerifyAndInstall` checks the whole-file hash
+first, then decodes and checks section hashes, then writes to a temporary file
+in the destination directory and renames it atomically. A failed install never
 replaces an existing pack.
 
 Packs contain data only. There is no executable content, no hooks, and no code
@@ -132,9 +134,10 @@ settings writes.
 
 `internal/library` resolves the embedded KJV plus installed packs. It caches at
 most four decoded corpora and indexes in an LRU, which is enough for one primary
-and three parallel translations. `Invalidate` is called after install, remove,
-or reinstall. `Available`, `Get`, `Name`, and `Has` are the only interfaces the
-TUI needs.
+and three parallel translations. Manifest names are cached separately so
+rendering and picker navigation never reopen pack files. `Invalidate` is called
+after install, remove, or reinstall. `Available`, `Get`, `Name`, and `Has` are
+the only interfaces the TUI needs.
 
 ## State and privacy
 
@@ -163,7 +166,9 @@ verse-number toggle, so passage selection is `V`. A finished `V` selection is
 sticky for one action (`y`, `b`, or `n`) and is cleared by movement, book
 changes, or an explicit `V`/`Esc`.
 
-Parallel views are read-only `*corpus.Bible` values from the library cache.
+Parallel views are read-only `*corpus.Bible` values. Changing primary or
+parallel translations reuses already-loaded views and marks the search view
+dirty; one rebuild runs after the picker closes instead of on every toggle.
 The reader renders secondary translations under each primary verse with short
 labelled prefixes; copy output uses the same labels. The note editor renders
 the underlying `screenView` above itself so the passage being annotated stays

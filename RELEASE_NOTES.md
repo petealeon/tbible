@@ -1,3 +1,17 @@
+# tbible 2.2.1
+
+This patch makes the translations picker responsive. The corpus, Strong's data,
+pack catalog, on-disk state, and TUI layout are unchanged.
+
+- Listing translations now reads only each pack's manifest instead of decoding
+  and hashing its full corpus and index.
+- Translation names are cached, so navigating the picker does not reopen pack
+  files on every frame.
+- Selecting primary or parallel translations reuses already-loaded views and
+  defers the search-view rebuild until the picker closes.
+- No network, telemetry, state, or pack-format behaviour changed. Existing
+  packs continue to work without regeneration.
+
 # tbible 2.2.0
 
 This release adds an explicit CLI updater. The corpus, Strong's data, pack

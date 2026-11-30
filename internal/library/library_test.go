@@ -68,6 +68,25 @@ func TestAvailableGetAndName(t *testing.T) {
 	}
 }
 
+func TestInvalidateClearsCachedName(t *testing.T) {
+	dir := t.TempDir()
+	installTestPack(t, dir, "test")
+	l := New(dir)
+	if got := l.Name("test"); got != "test translation" {
+		t.Fatalf("Name(test) = %q", got)
+	}
+	if err := os.Remove(packs.Path(dir, "test")); err != nil {
+		t.Fatal(err)
+	}
+	l.Invalidate("test")
+	if got := l.Name("test"); got != "test" {
+		t.Fatalf("Name(test) after removal = %q", got)
+	}
+	if l.Has("test") {
+		t.Fatal("Has reported a removed pack as available")
+	}
+}
+
 func TestLRUCacheEvictsLeastRecentlyUsedPack(t *testing.T) {
 	dir := t.TempDir()
 	// One compressed payload is enough: the library keys its cache by the id

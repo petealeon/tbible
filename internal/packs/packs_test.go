@@ -66,6 +66,26 @@ func TestWriteDecodeAndVerify(t *testing.T) {
 	}
 }
 
+func TestReadHeaderSkipsPayloadChecksums(t *testing.T) {
+	data, _ := samplePack(t, "sample", []byte("corpus payload"))
+	c, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupt := corruptManifestHash(t, data, c.Manifest.CorpusSHA256)
+
+	m, err := ReadHeader(bytes.NewReader(corrupt))
+	if err != nil {
+		t.Fatalf("ReadHeader rejected a pack with a corrupt payload: %v", err)
+	}
+	if m.ID != "sample" || m.Name != "SAMPLE Sample" {
+		t.Fatalf("manifest = %+v", m)
+	}
+	if _, err := Decode(corrupt); err == nil {
+		t.Fatal("Decode accepted the corrupt payload")
+	}
+}
+
 func TestVerifyRejectsBadHashAndCorruptContent(t *testing.T) {
 	data, sum := samplePack(t, "sample", []byte("corpus payload"))
 	dir := t.TempDir()

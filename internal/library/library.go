@@ -33,17 +33,23 @@ type loaded struct {
 	index *search.Index
 }
 
-// Library owns the pack directory and the LRU cache.
+// Library owns the pack directory, the LRU cache, and a small name cache so
+// rendering the picker does not reopen pack headers on every frame.
 type Library struct {
 	mu    sync.Mutex
 	dir   string
 	cache map[string]*loaded
 	order []string
+	names map[string]string
 }
 
 // New creates a library rooted at dir.
 func New(dir string) *Library {
-	return &Library{dir: dir, cache: make(map[string]*loaded)}
+	return &Library{
+		dir:   dir,
+		cache: make(map[string]*loaded),
+		names: make(map[string]string),
+	}
 }
 
 // Default creates a library in the platform pack directory.
@@ -58,6 +64,34 @@ func Default() (*Library, error) {
 // Dir returns the pack directory.
 func (l *Library) Dir() string { return l.dir }
 
+func (l *Library) cachedName(id string) (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	name, ok := l.names[id]
+	return name, ok
+}
+
+// rememberName caches a manifest name read from disk.
+func (l *Library) rememberName(id, name string) {
+	if name == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.setNameLocked(id, name)
+}
+
+// setNameLocked updates the name cache while l.mu is already held.
+func (l *Library) setNameLocked(id, name string) {
+	if name == "" {
+		return
+	}
+	if l.names == nil {
+		l.names = make(map[string]string)
+	}
+	l.names[id] = name
+}
+
 // Available lists the embedded KJV followed by installed packs.
 func (l *Library) Available() ([]Translation, error) {
 	out := []Translation{{ID: KJVId, Name: KJVName, KJV: true}}
@@ -69,11 +103,16 @@ func (l *Library) Available() ([]Translation, error) {
 		if id == KJVId {
 			continue
 		}
-		m, err := packs.LoadManifest(l.dir, id)
-		if err != nil {
-			continue
+		name, ok := l.cachedName(id)
+		if !ok {
+			m, err := packs.LoadManifest(l.dir, id)
+			if err != nil {
+				continue
+			}
+			name = m.Name
+			l.rememberName(id, name)
 		}
-		out = append(out, Translation{ID: id, Name: m.Name})
+		out = append(out, Translation{ID: id, Name: name})
 	}
 	return out, nil
 }
@@ -94,6 +133,7 @@ func (l *Library) Get(id string) (*corpus.Bible, *search.Index, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("translation %q: %w", id, err)
 	}
+	l.setNameLocked(id, c.Manifest.Name)
 	bible, err := corpus.Open(c.Corpus)
 	if err != nil {
 		return nil, nil, fmt.Errorf("translation %q corpus: %w", id, err)
@@ -132,6 +172,7 @@ func (l *Library) Invalidate(id string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.cache, id)
+	delete(l.names, id)
 	for i, v := range l.order {
 		if v == id {
 			l.order = append(l.order[:i], l.order[i+1:]...)
@@ -145,20 +186,31 @@ func (l *Library) Name(id string) string {
 	if id == "" || id == KJVId {
 		return KJVName
 	}
+	if name, ok := l.cachedName(id); ok {
+		return name
+	}
 	m, err := packs.LoadManifest(l.dir, id)
 	if err == nil && m.Name != "" {
+		l.rememberName(id, m.Name)
 		return m.Name
 	}
 	return id
 }
 
-// Has reports whether a translation can currently be opened.
+// Has reports whether a translation's manifest can currently be read.
 func (l *Library) Has(id string) bool {
 	if id == "" || id == KJVId {
 		return true
 	}
-	_, err := packs.LoadManifest(l.dir, id)
-	return err == nil
+	if _, ok := l.cachedName(id); ok {
+		return true
+	}
+	m, err := packs.LoadManifest(l.dir, id)
+	if err != nil {
+		return false
+	}
+	l.rememberName(id, m.Name)
+	return true
 }
 
 // ErrUnknown is returned for ids that are neither embedded nor installed.

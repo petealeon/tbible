@@ -42,10 +42,11 @@ type model struct {
 	parallelIDs   []string
 	parallel      []parallelView
 
-	transOpen bool
-	transSel  int
-	transRows []transRow
-	transBusy bool
+	transOpen  bool
+	transSel   int
+	transRows  []transRow
+	transBusy  bool
+	transDirty bool
 
 	width, height int
 	scr           screen
@@ -251,6 +252,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.setStatus("Save failed: "+msg.err.Error(), true)
 		}
+		return m, nil
+	case transRebuildMsg:
+		m.rebuild()
 		return m, nil
 	case persistStateMsg:
 		if !m.persistPending {

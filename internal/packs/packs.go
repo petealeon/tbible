@@ -27,6 +27,8 @@ const (
 	FormatVersion = 1
 	// Extension is the on-disk suffix for installed packs.
 	Extension = ".tbp"
+	// maxManifestBytes bounds the header-only read used by LoadManifest.
+	maxManifestBytes = 64 << 10
 )
 
 // Manifest describes the contents of a pack. Hashes cover the uncompressed
@@ -137,6 +139,40 @@ func Read(r io.Reader) (*Content, error) {
 // Decode decodes an in-memory pack.
 func Decode(data []byte) (*Content, error) { return Read(bytes.NewReader(data)) }
 
+// ReadHeader decodes only the manifest at the start of a pack. It intentionally
+// skips the corpus and index checksums so listing translations stays cheap;
+// Read and VerifyAndInstall still validate the complete pack.
+func ReadHeader(r io.Reader) (Manifest, error) {
+	zr, err := gzip.NewReader(r)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("pack: %w", err)
+	}
+	defer zr.Close()
+	prefix := make([]byte, len(Magic)+1+4)
+	if _, err := io.ReadFull(zr, prefix); err != nil {
+		return Manifest{}, fmt.Errorf("pack: read header: %w", err)
+	}
+	if !bytes.Equal(prefix[:len(Magic)+1], []byte(Magic+"\n")) {
+		return Manifest{}, errors.New("pack: bad magic")
+	}
+	size := binary.LittleEndian.Uint32(prefix[len(Magic)+1:])
+	if size == 0 || size > maxManifestBytes {
+		return Manifest{}, errors.New("pack: bad manifest size")
+	}
+	meta := make([]byte, int(size))
+	if _, err := io.ReadFull(zr, meta); err != nil {
+		return Manifest{}, fmt.Errorf("pack: read manifest: %w", err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(meta, &m); err != nil {
+		return Manifest{}, fmt.Errorf("pack: manifest: %w", err)
+	}
+	if err := validateManifest(m); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
 func parseBody(body []byte) (*Content, error) {
 	if !bytes.HasPrefix(body, []byte(Magic+"\n")) {
 		return nil, errors.New("pack: bad magic")
@@ -174,11 +210,8 @@ func parseBody(body []byte) (*Content, error) {
 	if err := json.Unmarshal(meta, &m); err != nil {
 		return nil, fmt.Errorf("pack: manifest: %w", err)
 	}
-	if m.Format != Magic || m.Version != FormatVersion {
-		return nil, fmt.Errorf("pack: unsupported format %q version %d", m.Format, m.Version)
-	}
-	if m.ID == "" || m.Name == "" {
-		return nil, errors.New("pack: manifest missing id or name")
+	if err := validateManifest(m); err != nil {
+		return nil, err
 	}
 	if len(corpus) != m.CorpusSize || len(index) != m.IndexSize {
 		return nil, errors.New("pack: section size mismatch")
@@ -187,6 +220,16 @@ func parseBody(body []byte) (*Content, error) {
 		return nil, errors.New("pack: checksum mismatch")
 	}
 	return &Content{Manifest: m, Corpus: corpus, Index: index}, nil
+}
+
+func validateManifest(m Manifest) error {
+	if m.Format != Magic || m.Version != FormatVersion {
+		return fmt.Errorf("pack: unsupported format %q version %d", m.Format, m.Version)
+	}
+	if m.ID == "" || m.Name == "" {
+		return errors.New("pack: manifest missing id or name")
+	}
+	return nil
 }
 
 func hexHash(b []byte) string {
@@ -277,17 +320,14 @@ func VerifyAndInstall(dir string, data []byte, expectedSHA string) (Manifest, er
 	return c.Manifest, nil
 }
 
-// Load reads an installed pack's manifest without loading its corpus.
+// LoadManifest reads an installed pack's manifest without loading its corpus.
 func LoadManifest(dir, id string) (Manifest, error) {
-	data, err := os.ReadFile(Path(dir, id))
+	f, err := os.Open(Path(dir, id))
 	if err != nil {
 		return Manifest{}, err
 	}
-	c, err := Decode(data)
-	if err != nil {
-		return Manifest{}, err
-	}
-	return c.Manifest, nil
+	defer f.Close()
+	return ReadHeader(f)
 }
 
 // Load reads and decodes an installed pack.

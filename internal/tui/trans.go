@@ -51,6 +51,9 @@ type packMsg struct {
 	err    error
 }
 
+// transRebuildMsg asks the search view to rebuild once after the picker closes.
+type transRebuildMsg struct{}
+
 func defaultLibrary() *library.Library {
 	lib, err := library.Default()
 	if err == nil {
@@ -81,17 +84,33 @@ func cleanParallelIDs(ids []string, primary string) []string {
 	return out
 }
 
-func (m *model) loadParallel() {
-	m.parallelIDs = cleanParallelIDs(m.parallelIDs, m.translationID)
-	m.parallel = nil
-	for _, id := range m.parallelIDs {
+// setParallel reconciles the active parallel views with ids, reusing views that
+// are already loaded. Toggling one translation should not reload the others.
+func (m *model) setParallel(ids []string) {
+	ids = cleanParallelIDs(ids, m.translationID)
+	existing := make(map[string]parallelView, len(m.parallel))
+	for _, p := range m.parallel {
+		existing[p.id] = p
+	}
+	views := make([]parallelView, 0, len(ids))
+	kept := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if p, ok := existing[id]; ok {
+			views = append(views, p)
+			kept = append(kept, id)
+			continue
+		}
 		b, _, err := m.packLib.Get(id)
 		if err != nil {
 			continue
 		}
-		m.parallel = append(m.parallel, parallelView{id: id, name: m.packLib.Name(id), bible: b})
+		views = append(views, parallelView{id: id, name: m.packLib.Name(id), bible: b})
+		kept = append(kept, id)
 	}
+	m.parallelIDs, m.parallel = kept, views
 }
+
+func (m *model) loadParallel() { m.setParallel(m.parallelIDs) }
 
 func (m *model) translationLabel() string {
 	if m.translationID == library.KJVId || m.translationID == "" {
@@ -111,8 +130,13 @@ func (m *model) openTrans() tea.Cmd {
 	return nil
 }
 
-func (m *model) closeTrans() {
+func (m *model) closeTrans() tea.Cmd {
 	m.transOpen = false
+	if !m.transDirty {
+		return nil
+	}
+	m.transDirty = false
+	return func() tea.Msg { return transRebuildMsg{} }
 }
 
 func (m *model) rebuildTransRows() {
@@ -182,8 +206,7 @@ func containsString(list []string, s string) bool {
 func (m *model) handleTransKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc", "q", "T":
-		m.closeTrans()
-		return nil
+		return m.closeTrans()
 	case "up", "k":
 		if m.transSel > 0 {
 			m.transSel--
@@ -251,8 +274,8 @@ func (m *model) setPrimary(id string) tea.Cmd {
 	}
 	m.bible, m.index, m.translationID = b, ix, id
 	m.loadParallel()
-	m.rebuild()
 	m.rebuildTransRows()
+	m.transDirty = true
 	m.setStatus("Reading "+m.packLib.Name(id), false)
 	return m.SaveSettings()
 }
@@ -278,8 +301,8 @@ func (m *model) toggleParallel(id string) tea.Cmd {
 		m.parallelIDs = append(m.parallelIDs, id)
 	}
 	m.loadParallel()
-	m.rebuild()
 	m.rebuildTransRows()
+	m.transDirty = true
 	m.setStatus("Parallel translations updated", false)
 	return m.SaveSettings()
 }
@@ -312,8 +335,8 @@ func (m *model) removePack(id string) tea.Cmd {
 	}
 	m.parallelIDs = out
 	m.loadParallel()
-	m.rebuild()
 	m.rebuildTransRows()
+	m.transDirty = true
 	m.setStatus("Removed "+id, false)
 	return m.SaveSettings()
 }
