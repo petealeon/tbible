@@ -1,6 +1,8 @@
 package search
 
 import (
+	"math"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 )
@@ -123,6 +125,132 @@ func (m *phraseMatcher) advance(tok string) bool {
 		m.state[i] = k
 	}
 	return false
+}
+
+// phraseHits returns every verse containing all of phrases, in ascending verse
+// order, weighted like the posting lists a keyword query uses: each distinct
+// phrase word scores once per verse, and a match earns the same bonus a
+// text-verified phrase match does.
+//
+// A phrase is one unit of the query: its words never become separate posting
+// lists, so "the lord" walks its members' postings once instead of building,
+// intersecting and re-walking three lists of 24k, 8k and 6.5k entries.
+func (ix *Index) phraseHits(phrases [][]string) []weighted {
+	slot := make(map[string]int32, len(phrases))
+	var entries []*tokenEntry
+	var plans [][]int32
+	width := 0
+	for _, words := range phrases {
+		if len(words) == 0 {
+			continue
+		}
+		plan := make([]int32, len(words))
+		for i, w := range words {
+			s, ok := slot[w]
+			if !ok {
+				t := ix.findToken(w)
+				if t < 0 {
+					return nil
+				}
+				s = int32(len(entries))
+				slot[w] = s
+				entries = append(entries, &ix.tokens[t])
+			}
+			plan[i] = s
+		}
+		plans = append(plans, plan)
+		width = max(width, len(plan))
+	}
+	if len(plans) == 0 {
+		return nil
+	}
+
+	iters := make([]positionIter, len(entries))
+	idf := make([]float64, len(entries))
+	driver := 0
+	for i, e := range entries {
+		iters[i] = ix.positionIter(e)
+		idf[i] = ix.idf(e)
+		if e.docFreq < entries[driver].docFreq {
+			driver = i
+		}
+	}
+
+	// Drive from the rarest word: every candidate is one of its postings, and
+	// each other word is advanced alongside it. Positions are decoded only for
+	// verses where every word meets.
+	bufs := make([][]uint16, len(entries))
+	view := make([][]uint16, width)
+	bonus := 8 * float64(len(plans))
+	it := &iters[driver]
+	var out []weighted
+	for it.advance() {
+		verse := it.verse
+		aligned := true
+		for j := range iters {
+			if j == driver {
+				continue
+			}
+			if !iters[j].seek(verse) {
+				aligned = false
+				break
+			}
+		}
+		if !aligned {
+			continue
+		}
+		for j := range iters {
+			bufs[j] = iters[j].positions(bufs[j])
+		}
+		match := true
+		for _, plan := range plans {
+			for i, s := range plan {
+				view[i] = bufs[s]
+			}
+			if !phraseAt(view[:len(plan)]) {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		var weight float64
+		for j := range iters {
+			weight += ix.tfScore(idf[j], posting{verse: verse, tf: uint16(iters[j].tf)})
+		}
+		out = append(out, weighted{verse: verse, weight: weight + bonus})
+	}
+	return out
+}
+
+// phraseAt reports whether the position lists contain a run one apart, which is
+// what contiguous tokens mean.
+func phraseAt(lists [][]uint16) bool {
+	if len(lists) == 0 || len(lists[0]) == 0 {
+		return false
+	}
+	for _, start := range lists[0] {
+		ok := true
+		for j := 1; j < len(lists); j++ {
+			if !hasPosition(lists[j], int(start)+j) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPosition(list []uint16, want int) bool {
+	if want > math.MaxUint16 {
+		return false
+	}
+	_, found := slices.BinarySearch(list, uint16(want))
+	return found
 }
 
 // isTokenRune reports whether r is part of a search token, matching the rules

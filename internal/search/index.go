@@ -6,18 +6,32 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"runtime"
 	"sort"
+	"sync"
 	"unsafe"
 
 	"github.com/petealeon/tbible/v2/internal/corpus"
 )
 
 const (
-	indexMagic   = "TBI2"
-	indexVersion = 1
-	indexHeader  = 64
-	dictRecord   = 20
-	// Postings are varint pairs: delta verse id, term frequency.
+	indexMagic = "TBI2"
+	// indexVersion 2 adds a positions section, so a phrase query is answered
+	// from token positions instead of re-reading and tokenising verse text.
+	indexVersion = 2
+	// versionWithoutPositions is the version written before token positions
+	// existed: smaller dictionary records and no positions section. Such
+	// indexes stay readable, and their phrase queries fall back to scanning
+	// verse text, so installed packs keep working.
+	versionWithoutPositions = 1
+	indexHeader             = 64
+	dictRecord              = 24
+	dictRecordV1            = 20
+	// Postings are varint pairs: delta verse id, term frequency. Positions are
+	// written after the postings, in the same token order, as a delta per
+	// occurrence: the first occurrence in a verse is stored as position+1 and
+	// every later one as the gap to the previous occurrence, so no delta is
+	// ever zero.
 )
 
 type posting struct {
@@ -28,20 +42,21 @@ type posting struct {
 // tokenEntry is kept deliberately small. Postings live either in parallel
 // arrays (for freshly built indexes) or as byte ranges into postBytes (for
 // indexes read from disk/embedded data). postLen is a count for arrays and a
-// byte length for postBytes; docFreq is always the posting count.
+// byte length for postBytes; docFreq is always the posting count. posOff is a
+// byte offset into posBytes, where this token's positions begin.
 type tokenEntry struct {
 	token   string
 	docFreq uint32
 	postOff uint32
 	postLen uint32
+	posOff  uint32
 }
 
 // Index is an immutable searched index.
 type Index struct {
 	tokens      []tokenEntry
-	postVerses  []uint32
-	postTFs     []uint16
 	postBytes   []byte
+	posBytes    []byte
 	docLen      []uint16
 	verseBook   []uint16
 	totalTokens uint64
@@ -49,32 +64,128 @@ type Index struct {
 	verseCount  int
 }
 
-func (ix *Index) postingAt(e *tokenEntry, i int) posting {
-	off := int(e.postOff) + i
-	return posting{verse: ix.postVerses[off], tf: ix.postTFs[off]}
-}
-
-// forEachPosting visits every posting for e in verse order. Opened indexes
-// decode the compact varint section on demand instead of materialising ~3.7 MB
-// of parallel arrays at startup.
+// forEachPosting visits every posting for e in verse order. The compact varint
+// section is decoded on demand instead of materialising parallel arrays at
+// startup.
 func (ix *Index) forEachPosting(e *tokenEntry, fn func(posting)) {
-	if ix.postBytes != nil {
-		forEachPostingBytes(ix.postBytes[e.postOff:e.postOff+e.postLen], fn)
-		return
-	}
-	for j := 0; j < int(e.docFreq); j++ {
-		fn(ix.postingAt(e, j))
+	forEachPostingBytes(ix.postBytes[e.postOff:e.postOff+e.postLen], fn)
+}
+
+// positionIter walks one token's postings and their token positions in verse
+// order. Only postings are decoded as it advances; positions are skipped a
+// varint at a time and decoded for the posting in hand, so walking past a
+// common word costs a byte per occurrence.
+type positionIter struct {
+	post  []byte
+	pos   []byte
+	pi    int
+	qi    int
+	verse uint32
+	tf    int
+	start int
+	end   int
+	valid bool
+}
+
+// positionIter prepares an iterator over e's postings and positions.
+func (ix *Index) positionIter(e *tokenEntry) positionIter {
+	return positionIter{
+		post: ix.postBytes[e.postOff : e.postOff+e.postLen],
+		pos:  ix.posBytes[e.posOff:],
 	}
 }
 
-// Build indexes every verse of b.
+// seek advances to verse and reports whether the iterator stopped exactly on
+// it. Callers walk verses in ascending order, so this only ever moves forward.
+func (it *positionIter) seek(verse uint32) bool {
+	for {
+		if it.valid && it.verse == verse {
+			return true
+		}
+		if it.valid && it.verse > verse {
+			return false
+		}
+		if !it.advance() {
+			return false
+		}
+	}
+}
+
+// advance moves to the next posting.
+func (it *positionIter) advance() bool {
+	if it.pi >= len(it.post) {
+		return false
+	}
+	delta, n := binary.Uvarint(it.post[it.pi:])
+	if n <= 0 {
+		it.pi = len(it.post)
+		return false
+	}
+	it.pi += n
+	tf, n := binary.Uvarint(it.post[it.pi:])
+	if n <= 0 || tf == 0 {
+		it.pi = len(it.post)
+		return false
+	}
+	it.pi += n
+	if it.valid {
+		it.verse += uint32(delta)
+	} else {
+		it.verse = uint32(delta)
+	}
+	it.tf = int(tf)
+	it.start = it.qi
+	// Skipping a posting's positions only needs their byte length, so walk the
+	// continuation bits instead of decoding values we are about to step over.
+	// This is what makes walking a common word cheap.
+	for k := 0; k < it.tf; k++ {
+		for it.qi < len(it.pos) && it.pos[it.qi] >= 0x80 {
+			it.qi++
+		}
+		if it.qi < len(it.pos) {
+			it.qi++
+		}
+	}
+	it.end = it.qi
+	it.valid = true
+	return true
+}
+
+// positions appends the token positions of the current posting to dst.
+func (it *positionIter) positions(dst []uint16) []uint16 {
+	dst = dst[:0]
+	q := it.start
+	pos := 0
+	for k := 0; k < it.tf; k++ {
+		v, n := binary.Uvarint(it.pos[q:])
+		if n <= 0 {
+			return dst
+		}
+		q += n
+		if k == 0 {
+			pos = int(v) - 1
+		} else {
+			pos += int(v)
+		}
+		dst = append(dst, uint16(pos))
+	}
+	return dst
+}
+
+// Build indexes every verse of b, including token positions.
 func Build(b *corpus.Bible) *Index {
 	ix := &Index{
 		docLen:     make([]uint16, len(b.Verses)),
 		verseBook:  make([]uint16, len(b.Verses)),
 		verseCount: len(b.Verses),
 	}
-	byToken := make(map[string][]posting, 20000)
+	// A token can occur several times in a verse, so a posting owns a list of
+	// positions. Build-time only: the result is encoded below.
+	type buildPosting struct {
+		verse uint32
+		pos   []uint16
+	}
+	byToken := make(map[string][]buildPosting, 20000)
 	totalPostings := 0
 	for i := range b.Verses {
 		v := &b.Verses[i]
@@ -88,12 +199,16 @@ func Build(b *corpus.Bible) *Index {
 		if len(toks) == 0 {
 			continue
 		}
-		counts := make(map[string]uint16, len(toks))
-		for _, t := range toks {
-			counts[t]++
-		}
-		for t, n := range counts {
-			byToken[t] = append(byToken[t], posting{verse: uint32(i), tf: n})
+		first := make(map[string]int, len(toks))
+		for p, t := range toks {
+			at, seen := first[t]
+			if seen {
+				ps := byToken[t]
+				ps[at].pos = append(ps[at].pos, uint16(p))
+				continue
+			}
+			first[t] = len(byToken[t])
+			byToken[t] = append(byToken[t], buildPosting{verse: uint32(i), pos: []uint16{uint16(p)}})
 			totalPostings++
 		}
 	}
@@ -103,23 +218,42 @@ func Build(b *corpus.Bible) *Index {
 	}
 	sort.Strings(keys)
 	ix.tokens = make([]tokenEntry, len(keys))
-	ix.postVerses = make([]uint32, totalPostings)
-	ix.postTFs = make([]uint16, totalPostings)
-	off := 0
+	postings := make([]byte, 0, totalPostings*2)
+	positions := make([]byte, 0, int(ix.totalTokens)+int(ix.totalTokens)/8)
+	var tmp [binary.MaxVarintLen64]byte
 	for i, k := range keys {
 		ps := byToken[k]
+		off := uint32(len(postings))
 		ix.tokens[i] = tokenEntry{
 			token:   k,
 			docFreq: uint32(len(ps)),
-			postOff: uint32(off),
-			postLen: uint32(len(ps)),
+			postOff: off,
+			posOff:  uint32(len(positions)),
 		}
-		for j, p := range ps {
-			ix.postVerses[off+j] = p.verse
-			ix.postTFs[off+j] = p.tf
+		prevVerse := uint32(0)
+		for _, p := range ps {
+			n := binary.PutUvarint(tmp[:], uint64(p.verse-prevVerse))
+			postings = append(postings, tmp[:n]...)
+			prevVerse = p.verse
+			n = binary.PutUvarint(tmp[:], uint64(len(p.pos)))
+			postings = append(postings, tmp[:n]...)
+			prev := -1
+			for _, at := range p.pos {
+				var d uint64
+				if prev < 0 {
+					d = uint64(at) + 1
+				} else {
+					d = uint64(at) - uint64(prev)
+				}
+				n = binary.PutUvarint(tmp[:], d)
+				positions = append(positions, tmp[:n]...)
+				prev = int(at)
+			}
 		}
-		off += len(ps)
+		ix.tokens[i].postLen = uint32(len(postings)) - off
 	}
+	ix.postBytes = postings
+	ix.posBytes = positions
 	if ix.verseCount > 0 {
 		ix.avgLen = float64(ix.totalTokens) / float64(ix.verseCount)
 	}
@@ -150,8 +284,14 @@ func (ix *Index) CheckCorpus(b *corpus.Bible) error {
 	return nil
 }
 
-// Write serialises the index.
+// Write serialises the index. Only indexes that carry token positions can be
+// written; an index opened from a version 1 blob cannot be rewritten, because
+// the positions it never had cannot be invented.
 func (ix *Index) Write(w io.Writer) (int64, error) {
+	if ix.posBytes == nil {
+		return 0, fmt.Errorf("index: cannot write an index without token positions")
+	}
+
 	// Token string blob and dictionary.
 	var tokenBlob []byte
 	dict := make([]byte, 0, len(ix.tokens)*dictRecord)
@@ -162,37 +302,14 @@ func (ix *Index) Write(w io.Writer) (int64, error) {
 		binary.LittleEndian.PutUint32(r[0:4], off)
 		binary.LittleEndian.PutUint32(r[4:8], uint32(len(t.token)))
 		binary.LittleEndian.PutUint32(r[8:12], t.docFreq)
-		// Posting offset and length are filled in below.
+		binary.LittleEndian.PutUint32(r[12:16], t.postOff)
+		binary.LittleEndian.PutUint32(r[16:20], t.postLen)
+		binary.LittleEndian.PutUint32(r[20:24], t.posOff)
 		dict = append(dict, r[:]...)
 	}
 
-	var postings []byte
-	if ix.postBytes != nil {
-		// Indexes read from disk already hold the canonical varint section;
-		// dictionary entries carry its byte offsets and lengths.
-		postings = ix.postBytes
-		for i, t := range ix.tokens {
-			binary.LittleEndian.PutUint32(dict[i*dictRecord+12:i*dictRecord+16], t.postOff)
-			binary.LittleEndian.PutUint32(dict[i*dictRecord+16:i*dictRecord+20], t.postLen)
-		}
-	} else {
-		var tmp [binary.MaxVarintLen64]byte
-		for i := range ix.tokens {
-			e := &ix.tokens[i]
-			off := uint32(len(postings))
-			prev := uint32(0)
-			for j := 0; j < int(e.docFreq); j++ {
-				p := ix.postingAt(e, j)
-				n := binary.PutUvarint(tmp[:], uint64(p.verse-prev))
-				postings = append(postings, tmp[:n]...)
-				n = binary.PutUvarint(tmp[:], uint64(p.tf))
-				postings = append(postings, tmp[:n]...)
-				prev = p.verse
-			}
-			binary.LittleEndian.PutUint32(dict[i*dictRecord+12:i*dictRecord+16], off)
-			binary.LittleEndian.PutUint32(dict[i*dictRecord+16:i*dictRecord+20], uint32(len(postings))-off)
-		}
-	}
+	postings := ix.postBytes
+	positions := ix.posBytes
 
 	docLen := make([]byte, len(ix.docLen)*2)
 	for i, n := range ix.docLen {
@@ -215,7 +332,10 @@ func (ix *Index) Write(w io.Writer) (int64, error) {
 	postOff := next(len(postings))
 	docOff := next(len(docLen))
 	bookOff := next(len(books))
-	total := off
+	// The positions section runs to the end of the blob, unpadded, so its
+	// length is unambiguous.
+	posOff := off
+	total := posOff + uint32(len(positions))
 
 	hdr := make([]byte, indexHeader)
 	copy(hdr[0:4], indexMagic)
@@ -236,8 +356,8 @@ func (ix *Index) Write(w io.Writer) (int64, error) {
 	binary.LittleEndian.PutUint64(hdr[56:64], ix.totalTokens)
 
 	wb := bufio.NewWriterSize(w, 256*1024)
-	sections := [][]byte{hdr, tokenBlob, dict, postings, docLen, books}
-	offsets := []uint32{0, tokenOff, dictOff, postOff, docOff, bookOff}
+	sections := [][]byte{hdr, tokenBlob, dict, postings, docLen, books, positions}
+	offsets := []uint32{0, tokenOff, dictOff, postOff, docOff, bookOff, posOff}
 	written := uint32(0)
 	for i, sec := range sections {
 		if pad := offsets[i] - written; pad > 0 {
@@ -280,11 +400,16 @@ func open(data []byte, borrow bool) (*Index, error) {
 	if string(data[0:4]) != indexMagic {
 		return nil, fmt.Errorf("index: bad magic")
 	}
-	if v := binary.LittleEndian.Uint16(data[4:6]); v != indexVersion {
-		return nil, fmt.Errorf("index: unsupported version %d", v)
+	version := binary.LittleEndian.Uint16(data[4:6])
+	if version != versionWithoutPositions && version != indexVersion {
+		return nil, fmt.Errorf("index: unsupported version %d", version)
 	}
 	if h := binary.LittleEndian.Uint16(data[6:8]); h != indexHeader {
 		return nil, fmt.Errorf("index: unsupported header size %d", h)
+	}
+	rec := dictRecord
+	if version == versionWithoutPositions {
+		rec = dictRecordV1
 	}
 	tokenCount64 := int64(binary.LittleEndian.Uint32(data[8:12]))
 	postingsLen64 := int64(binary.LittleEndian.Uint32(data[12:16]))
@@ -319,7 +444,7 @@ func open(data []byte, borrow bool) (*Index, error) {
 			return nil, err
 		}
 	}
-	if dictLen64 != tokenCount64*dictRecord {
+	if dictLen64 != tokenCount64*int64(rec) {
 		return nil, fmt.Errorf("index: dictionary size mismatch")
 	}
 	if docLen64 != verseCount64*2 || bookLen64 != verseCount64*2 {
@@ -340,7 +465,17 @@ func open(data []byte, borrow bool) (*Index, error) {
 
 	tokenBlob := data[indexHeader : indexHeader+tokenBlobLen]
 	dict := data[dictOff : dictOff+dictLen]
-	postSec := data[postOff:int(postOff64+postingsLen64)]
+	postSec := data[postOff : postOff+int(postingsLen64)]
+	var posSec []byte
+	if version >= indexVersion {
+		// The positions section follows the books, aligned, and runs to the end
+		// of the blob.
+		start := (bookOff64 + bookLen64 + 7) &^ 7
+		if start < indexHeader || start > int64(len(data)) || len(data)-int(start) == 0 {
+			return nil, fmt.Errorf("index: positions section out of range")
+		}
+		posSec = data[start:]
+	}
 
 	ix := &Index{
 		tokens:      make([]tokenEntry, tokenCount),
@@ -365,18 +500,26 @@ func open(data []byte, borrow bool) (*Index, error) {
 	}
 
 	if borrow {
-		// The embedded blob is process-lifetime, so borrow its postings too.
+		// The embedded blob is process-lifetime, so borrow its sections too.
 		ix.postBytes = postSec
+		ix.posBytes = posSec
 	} else {
 		ix.postBytes = append([]byte(nil), postSec...)
+		if posSec != nil {
+			ix.posBytes = append([]byte(nil), posSec...)
+		}
 	}
 
-	// Validate the dictionary and every posting range eagerly. Keeping this
-	// pass at startup preserves corruption detection without retaining decoded
-	// posting arrays.
+	// Validate the dictionary and every posting and position range eagerly.
+	// Keeping this pass at startup preserves corruption detection without
+	// retaining decoded posting arrays.
 	prevToken := ""
+	prevPos := 0
 	for i := 0; i < tokenCount; i++ {
-		r := dict[i*dictRecord:]
+		// prevPos keeps the dictionary's position offsets monotonic: each
+		// token's positions run to the next token's offset, and the last
+		// token's run to the end of the section.
+		r := dict[i*rec:]
 		tok, err := str(int(binary.LittleEndian.Uint32(r[0:4])), int(binary.LittleEndian.Uint32(r[4:8])))
 		if err != nil {
 			return nil, err
@@ -397,17 +540,22 @@ func open(data []byte, borrow bool) (*Index, error) {
 		if poff > len(postSec) || plen > len(postSec)-poff {
 			return nil, fmt.Errorf("index: postings out of range")
 		}
-		if err := validatePostings(postSec[poff:poff+plen], df, verseCount); err != nil {
-			return nil, err
-		}
-		ix.tokens[i] = tokenEntry{
+		e := tokenEntry{
 			token:   tok,
 			docFreq: uint32(df),
 			postOff: uint32(poff),
 			postLen: uint32(plen),
 		}
+		if version >= indexVersion {
+			pos := int(binary.LittleEndian.Uint32(r[20:24]))
+			if pos < prevPos || pos > len(posSec) {
+				return nil, fmt.Errorf("index: positions out of range")
+			}
+			prevPos = pos
+			e.posOff = uint32(pos)
+		}
+		ix.tokens[i] = e
 	}
-
 	var tokenSum uint64
 	for i := 0; i < verseCount; i++ {
 		n := binary.LittleEndian.Uint16(data[docOff+i*2:])
@@ -422,25 +570,97 @@ func open(data []byte, borrow bool) (*Index, error) {
 	if tokenSum != totalTokens {
 		return nil, fmt.Errorf("index: token total mismatch")
 	}
+
+	// Postings, and the positions that go with them, in one pass over each
+	// token. Positions are validated eagerly so a corrupt pack is rejected at
+	// open rather than producing phrase results from nonsense.
+	if err := ix.validateSections(posSec == nil, verseCount); err != nil {
+		return nil, err
+	}
 	return ix, nil
 }
 
-// validatePostings checks a posting byte range without materialising it. It
-// keeps startup corruption detection identical to the old eager decoder.
-func validatePostings(b []byte, count, verseCount int) error {
-	pos := 0
+// validateSections checks every token's postings against its positions. The
+// work is split across cores because it is a pure read of the blob, and opening
+// the index is part of the time to first frame: the KJV's 650k postings and
+// 790k positions take ~4 ms on one core.
+func (ix *Index) validateSections(withoutPositions bool, verseCount int) error {
+	workers := runtime.GOMAXPROCS(0)
+	if workers > len(ix.tokens) {
+		workers = len(ix.tokens)
+	}
+	if workers < 2 || len(ix.tokens) < 1024 {
+		return ix.validateTokens(withoutPositions, verseCount, 0, len(ix.tokens))
+	}
+	if workers > 4 {
+		workers = 4
+	}
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	chunk := (len(ix.tokens) + workers - 1) / workers
+	for w := 0; w < workers; w++ {
+		lo := w * chunk
+		hi := min(lo+chunk, len(ix.tokens))
+		if lo >= hi {
+			continue
+		}
+		wg.Add(1)
+		go func(w, lo, hi int) {
+			defer wg.Done()
+			errs[w] = ix.validateTokens(withoutPositions, verseCount, lo, hi)
+		}(w, lo, hi)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTokens checks tokens [lo, hi).
+func (ix *Index) validateTokens(withoutPositions bool, verseCount, lo, hi int) error {
+	for i := lo; i < hi; i++ {
+		e := &ix.tokens[i]
+		post := ix.postBytes[e.postOff : e.postOff+e.postLen]
+		if withoutPositions {
+			if err := validatePostings(post, nil, int(e.docFreq), verseCount, ix.docLen); err != nil {
+				return err
+			}
+			continue
+		}
+		start := int(e.posOff)
+		end := len(ix.posBytes)
+		if i+1 < len(ix.tokens) {
+			end = int(ix.tokens[i+1].posOff)
+		}
+		if err := validatePostings(post, ix.posBytes[start:end], int(e.docFreq), verseCount, ix.docLen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validatePostings checks one token's posting byte range without materialising
+// it, and the positions that belong to it when pos is not nil. Every posting
+// must own exactly tf ascending positions inside its verse. One pass covers
+// both, so opening an index with positions stays close to the cost of opening
+// one without.
+func validatePostings(post, pos []byte, count, verseCount int, docLen []uint16) error {
+	p, q := 0, 0
 	prev := uint32(0)
 	for i := 0; i < count; i++ {
-		delta, n := binary.Uvarint(b[pos:])
+		delta, n := binary.Uvarint(post[p:])
 		if n <= 0 || delta > math.MaxUint32 {
 			return fmt.Errorf("index: bad posting delta")
 		}
-		pos += n
-		tf, n := binary.Uvarint(b[pos:])
+		p += n
+		tf, n := binary.Uvarint(post[p:])
 		if n <= 0 || tf == 0 || tf > math.MaxUint16 {
 			return fmt.Errorf("index: bad posting frequency")
 		}
-		pos += n
+		p += n
 		if i == 0 {
 			prev = uint32(delta)
 		} else {
@@ -452,9 +672,38 @@ func validatePostings(b []byte, count, verseCount int) error {
 		if int(prev) >= verseCount {
 			return fmt.Errorf("index: posting verse out of range")
 		}
+		if pos == nil {
+			continue
+		}
+		limit := int(docLen[prev])
+		at := 0
+		for k := 0; k < int(tf); k++ {
+			v, n := binary.Uvarint(pos[q:])
+			if n <= 0 {
+				return fmt.Errorf("index: positions are short")
+			}
+			q += n
+			if v == 0 || v > math.MaxUint16 {
+				if k == 0 {
+					return fmt.Errorf("index: zero position")
+				}
+				return fmt.Errorf("index: repeated position")
+			}
+			if k == 0 {
+				at = int(v) - 1
+			} else {
+				at += int(v)
+			}
+			if at >= limit {
+				return fmt.Errorf("index: position past the end of verse %d", prev)
+			}
+		}
 	}
-	if pos != len(b) {
+	if p != len(post) {
 		return fmt.Errorf("index: trailing posting bytes")
+	}
+	if pos != nil && q != len(pos) {
+		return fmt.Errorf("index: trailing position bytes")
 	}
 	return nil
 }

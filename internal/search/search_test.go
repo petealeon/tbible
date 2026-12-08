@@ -225,6 +225,89 @@ func TestIndexRoundTrip(t *testing.T) {
 	}
 }
 
+// legacyIndex rewrites a version 2 blob as the version 1 form, which has
+// 20-byte dictionary records and no positions section. Installed packs built
+// before positions existed look like this.
+func legacyIndex(t *testing.T, data []byte) []byte {
+	t.Helper()
+	be32 := func(off int) int { return int(binary.LittleEndian.Uint32(data[off : off+4])) }
+	tokenBlob := data[64 : 64+be32(20)]
+	dict := data[be32(24) : be32(24)+be32(28)]
+	postings := data[be32(32) : be32(32)+be32(36)]
+	docLen := data[be32(40) : be32(40)+be32(44)]
+	books := data[be32(48) : be32(48)+be32(52)]
+
+	dictV1 := make([]byte, 0, len(dict)/24*20)
+	for i := 0; i < len(dict); i += 24 {
+		dictV1 = append(dictV1, dict[i:i+20]...)
+	}
+
+	hdr := make([]byte, 64)
+	copy(hdr[0:4], "TBI2")
+	binary.LittleEndian.PutUint16(hdr[4:6], 1)
+	binary.LittleEndian.PutUint16(hdr[6:8], 64)
+	binary.LittleEndian.PutUint32(hdr[8:12], uint32(len(dictV1)/20))
+	binary.LittleEndian.PutUint32(hdr[12:16], uint32(len(postings)))
+	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(docLen)/2))
+	binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(tokenBlob)))
+	binary.LittleEndian.PutUint64(hdr[56:64], binary.LittleEndian.Uint64(data[56:64]))
+
+	off := 64
+	next := func(n int) int {
+		o := off
+		off += n
+		off = (off + 7) &^ 7
+		return o
+	}
+	tokenOff := next(len(tokenBlob))
+	dictOff := next(len(dictV1))
+	postOff := next(len(postings))
+	docOff := next(len(docLen))
+	bookOff := next(len(books))
+	binary.LittleEndian.PutUint32(hdr[24:28], uint32(dictOff))
+	binary.LittleEndian.PutUint32(hdr[28:32], uint32(len(dictV1)))
+	binary.LittleEndian.PutUint32(hdr[32:36], uint32(postOff))
+	binary.LittleEndian.PutUint32(hdr[40:44], uint32(docOff))
+	binary.LittleEndian.PutUint32(hdr[44:48], uint32(len(docLen)))
+	binary.LittleEndian.PutUint32(hdr[48:52], uint32(bookOff))
+	binary.LittleEndian.PutUint32(hdr[52:56], uint32(len(books)))
+
+	out := make([]byte, off)
+	copy(out[0:], hdr)
+	copy(out[tokenOff:], tokenBlob)
+	copy(out[dictOff:], dictV1)
+	copy(out[postOff:], postings)
+	copy(out[docOff:], docLen)
+	copy(out[bookOff:], books)
+	return out
+}
+
+func TestOpenVersionWithoutPositionsMatchesPositions(t *testing.T) {
+	b := testBible()
+	ix := search.Build(b)
+	var buf bytes.Buffer
+	if _, err := ix.Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := search.Open(legacyIndex(t, buf.Bytes()))
+	if err != nil {
+		t.Fatalf("version 1 index did not open: %v", err)
+	}
+	text := func(i int) string { return b.Verses[i].Text }
+	queries := []string{"alpha", `"alpha beta"`, `"alpha gamma"`, "alpha -delta", "alph*", `"alpha beta" "beta gamma"`}
+	for _, raw := range queries {
+		q := search.ParseQuery(raw)
+		want := ix.Search(q, text, search.Options{Limit: 10})
+		got := legacy.Search(q, text, search.Options{Limit: 10})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: version 1 index returned %+v, want %+v", raw, got, want)
+		}
+	}
+	if _, err := legacy.Write(&bytes.Buffer{}); err == nil {
+		t.Fatal("an index without positions was written back out")
+	}
+}
+
 func TestIndexWriteRoundTripAfterOpen(t *testing.T) {
 	b := testBible()
 	ix := search.Build(b)
@@ -308,6 +391,54 @@ func normalisedPhrases(text string, phrases [][]string) bool {
 	return true
 }
 
+// TestPhraseResultsMatchTextVerification compares positional phrase search
+// with the text-verified search an index without positions performs: same
+// verses, same scores, same highlighted words, same order.
+func TestPhraseResultsMatchTextVerification(t *testing.T) {
+	bible, positional, err := embedded.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := search.Open(legacyIndex(t, embedded.IndexBytes()))
+	if err != nil {
+		t.Fatalf("version 1 index did not open: %v", err)
+	}
+	text := func(i int) string { return bible.Verses[i].Text }
+	queries := []string{
+		`"fear not"`, `"the lord"`, `"still waters"`, `"caesar's"`,
+		`"fear not" "the lord"`, `"the lord" faith`, `"the lord" -god`,
+		`"in the beginning"`, `"lord god"`, `"shep*" "the lord"`,
+		`"the lord" faith -love`, `"a" "b"`, `"the" "the"`,
+	}
+	for _, raw := range queries {
+		q := search.ParseQuery(raw)
+		want := legacy.Search(q, text, search.Options{Limit: 50})
+		got := positional.Search(q, text, search.Options{Limit: 50})
+		if got.Total != want.Total {
+			t.Fatalf("%s: %d matches, text verification says %d", raw, got.Total, want.Total)
+		}
+		if got.Relaxed != want.Relaxed || !reflect.DeepEqual(got.Words, want.Words) {
+			t.Fatalf("%s: relaxed %v vs %v, words %v vs %v", raw, got.Relaxed, want.Relaxed, got.Words, want.Words)
+		}
+		// Scores are summed in a different association once a phrase is one
+		// list, so they can differ in the last bit. Verses and their order must
+		// not.
+		for i := range want.Hits {
+			if got.Hits[i].Verse != want.Hits[i].Verse {
+				t.Fatalf("%s: hit %d is verse %d, text verification says %d", raw, i, got.Hits[i].Verse, want.Hits[i].Verse)
+			}
+			if d := got.Hits[i].Score - want.Hits[i].Score; d > 1e-9 || d < -1e-9 {
+				t.Fatalf("%s: hit %d scores %v, text verification says %v", raw, i, got.Hits[i].Score, want.Hits[i].Score)
+			}
+		}
+		for i := range want.AllMatches {
+			if got.AllMatches[i].Verse != want.AllMatches[i].Verse {
+				t.Fatalf("%s: match %d is verse %d, text verification says %d", raw, i, got.AllMatches[i].Verse, want.AllMatches[i].Verse)
+			}
+		}
+	}
+}
+
 // TestPhraseVerifyMatchesNormalisedScan checks the in-place token scan against
 // the normalised string scan over every verse of the embedded KJV, for rare and
 // very common phrases alike.
@@ -340,6 +471,13 @@ func TestPhraseVerifyMatchesNormalisedScan(t *testing.T) {
 			t.Fatalf("%s reported %d matches, want %d", raw, seen, want)
 		}
 	}
+}
+
+// positionsStart returns the byte offset of the positions section, which
+// follows the aligned books section.
+func positionsStart(data []byte) int {
+	books := binary.LittleEndian.Uint32(data[48:52]) + binary.LittleEndian.Uint32(data[52:56])
+	return int((books + 7) &^ 7)
 }
 
 func TestIndexRejectsCorruptData(t *testing.T) {
@@ -400,6 +538,17 @@ func TestIndexRejectsCorruptData(t *testing.T) {
 			b[postOff+1] = 0
 		})},
 		{"truncated body", valid[:len(valid)-8]},
+		{"positions out of range", corrupt(func(b []byte) {
+			dictOff := int(binary.LittleEndian.Uint32(b[24:28]))
+			binary.LittleEndian.PutUint32(b[dictOff+20:dictOff+24], ^uint32(0))
+		})},
+		{"positions not increasing", corrupt(func(b []byte) {
+			dictOff := int(binary.LittleEndian.Uint32(b[24:28]))
+			binary.LittleEndian.PutUint32(b[dictOff+24+20:dictOff+24+24], 0)
+		})},
+		{"zero position", corrupt(func(b []byte) { b[positionsStart(b)] = 0 })},
+		{"position past end of verse", corrupt(func(b []byte) { b[positionsStart(b)] = 0x7f })},
+		{"trailing position bytes", append(append([]byte(nil), valid...), 1)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

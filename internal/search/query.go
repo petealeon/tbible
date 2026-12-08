@@ -135,6 +135,20 @@ func addPhrase(q *Query, s string) {
 	}
 }
 
+// highlightWords lists the folded tokens a result should highlight: the query's
+// terms and phrase members, deduped, with prefix markers removed.
+func highlightWords(q Query) []string {
+	words := append([]string(nil), q.Terms...)
+	for _, p := range q.Phrases {
+		words = append(words, p...)
+	}
+	words = dedupe(words)
+	for i := range words {
+		words[i] = strings.TrimSuffix(words[i], "*")
+	}
+	return words
+}
+
 func dedupe(in []string) []string {
 	if len(in) < 2 {
 		return in
@@ -208,26 +222,46 @@ type Result struct {
 }
 
 // Search runs q against the index. text returns the display text of a verse;
-// it is required for exact-phrase verification and may be nil when the query
-// has no phrases.
+// it is only needed to verify phrases on an index without token positions, and
+// may be nil for a query with no phrases or for an index that carries them.
 func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 	if opts.Limit <= 0 {
 		opts.Limit = 50
 	}
 	res := Result{Query: q}
 
-	// Every positive token, including phrase members, must be present before
-	// scoring. Prefix entries are expanded inside postingLists.
+	// Every positive token must be present before scoring. Prefix entries are
+	// expanded inside postingLists.
+	//
+	// On an index with token positions a phrase is one unit, matched exactly
+	// from positions and never split into its members' posting lists. On an
+	// index without them (packs published before the format carried positions)
+	// the members stay ordinary conjuncts and are verified from verse text
+	// afterwards.
 	terms := append([]string(nil), q.Terms...)
-	for _, p := range q.Phrases {
-		terms = append(terms, p...)
+	verifiable := len(q.Phrases) > 0 && text != nil
+	var verify *phraseMatcher
+	var phraseList []weighted
+	if len(q.Phrases) > 0 {
+		if ix.posBytes != nil {
+			if phraseList = ix.phraseHits(q.Phrases); phraseList == nil {
+				return res
+			}
+		} else {
+			for _, p := range q.Phrases {
+				terms = append(terms, p...)
+			}
+			if verifiable {
+				verify = newPhraseMatcher(q.Phrases)
+			}
+		}
 	}
 	terms = dedupe(terms)
-	if len(terms) == 0 {
+	if len(terms) == 0 && phraseList == nil {
 		return res
 	}
 
-	lists := make([][]weighted, 0, len(terms))
+	lists := make([][]weighted, 0, len(terms)+1)
 	for _, t := range terms {
 		prefix := strings.HasSuffix(t, "*")
 		t = strings.TrimSuffix(t, "*")
@@ -236,6 +270,12 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 			return res
 		}
 		lists = append(lists, l)
+	}
+	if phraseList != nil {
+		lists = append(lists, phraseList)
+	}
+	if len(lists) == 0 {
+		return res
 	}
 
 	hits := ix.intersect(lists, opts)
@@ -272,12 +312,9 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 		return res
 	}
 
-	// Phrase verification and exclusions.
+	// Exclusions, and the text-verified phrase check for indexes without
+	// positions.
 	excluded := ix.exclusionSet(q.Exclude)
-	var verify *phraseMatcher
-	if len(q.Phrases) > 0 && text != nil {
-		verify = newPhraseMatcher(q.Phrases)
-	}
 	kept := hits[:0]
 	for _, h := range hits {
 		if _, bad := excluded[h.verse]; bad {
@@ -298,10 +335,7 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 		res.AllMatches = allMatches(hits)
 	}
 	res.Hits = topHits(hits, opts.Limit)
-	res.Words = terms
-	for i := range res.Words {
-		res.Words[i] = strings.TrimSuffix(res.Words[i], "*")
-	}
+	res.Words = highlightWords(q)
 	return res
 }
 
