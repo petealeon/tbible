@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/petealeon/tbible/v2/internal/activity"
+	"github.com/petealeon/tbible/v2/internal/corpus"
 	"github.com/petealeon/tbible/v2/internal/ref"
 	"github.com/petealeon/tbible/v2/internal/search"
 	"github.com/petealeon/tbible/v2/internal/store"
@@ -912,9 +913,12 @@ func (m *model) renderPreview(width, height int) []string {
 			lines = append(lines, style.render(h.Text[rg.Start:rg.End]))
 		}
 	}
-	strongs := v.Strongs()
+	// Tags are only fetched when they are shown: asking for them decodes the
+	// translation's whole tag table, which is a third of its resident size.
+	var strongs []corpus.StrongSpan
 	active := -1
 	if m.showStrongs {
+		strongs = v.Strongs()
 		if _, idx, _, ok := m.focusedStrongs(); ok {
 			active = idx
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -146,7 +147,20 @@ func (m *model) loadParallelCmd() tea.Cmd {
 			}
 			views = append(views, parallelView{id: id, name: lib.Name(id), bible: b})
 		}
+		// Decoding a translation allocates and drops a body-sized buffer plus a
+		// per-verse decode table. Without this the process keeps that peak
+		// resident for the rest of the session.
+		debug.FreeOSMemory()
 		return parallelLoadedMsg{ids: ids, views: views}
+	}
+}
+
+// releaseMemory hands freed heap pages back to the OS after startup, for the
+// readers who load nothing else expensive.
+func releaseMemory() tea.Cmd {
+	return func() tea.Msg {
+		debug.FreeOSMemory()
+		return nil
 	}
 }
 

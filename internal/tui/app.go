@@ -252,6 +252,8 @@ func (m *model) Init() tea.Cmd {
 	}
 	if cmd := m.loadParallelCmd(); cmd != nil {
 		cmds = append(cmds, cmd)
+	} else {
+		cmds = append(cmds, releaseMemory())
 	}
 	return tea.Batch(cmds...)
 }

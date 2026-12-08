@@ -37,11 +37,16 @@ func TestCorpusRoundTrip(t *testing.T) {
 
 func TestOpenBorrowedMatchesOpen(t *testing.T) {
 	want := syntheticBible()
+	strongs := []corpus.StrongSpan{
+		{Start: 0, End: 3, Number: 7225},
+		{Start: 5, End: 8, Number: 3056, Greek: true},
+	}
 	want.SetVerseDecorations(0, corpus.VerseDecorations{
 		Italics:   []corpus.Span{{Start: 2, End: 5}},
 		RedLetter: []corpus.Span{{Start: 6, End: 9}},
 		Notes:     []corpus.Note{{Anchor: 2, Text: "A marginal note"}},
 		Headings:  []corpus.Heading{{Text: "A heading", Kind: "title"}},
+		Strongs:   strongs,
 	})
 	want.Prepare()
 
@@ -67,6 +72,14 @@ func TestOpenBorrowedMatchesOpen(t *testing.T) {
 			!reflect.DeepEqual(a.Notes(), b.Notes()) || !reflect.DeepEqual(a.Headings(), b.Headings()) {
 			t.Fatalf("verse %d decorations differ: %+v vs %+v", i, a, b)
 		}
+		// Strong's tags are decoded lazily, from a section copied out of the
+		// source buffer for a corpus opened by copy.
+		if !reflect.DeepEqual(a.Strongs(), b.Strongs()) {
+			t.Fatalf("verse %d tags differ: %+v vs %+v", i, a.Strongs(), b.Strongs())
+		}
+	}
+	if got := copied.Verses[0].Strongs(); !reflect.DeepEqual(got, strongs) {
+		t.Fatalf("tags after a copying read = %+v, want %+v", got, strongs)
 	}
 	if !reflect.DeepEqual(copied.Books, borrowed.Books) || !reflect.DeepEqual(copied.Chapters, borrowed.Chapters) {
 		t.Fatal("borrowed corpus metadata differs from copied corpus")

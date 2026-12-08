@@ -6,6 +6,7 @@ package corpus
 import (
 	"fmt"
 	"math"
+	"sync"
 )
 
 // Span is a byte range within a verse's Text.
@@ -109,7 +110,18 @@ type decorations struct {
 	redLetter []Span
 	notes     []Note
 	headings  []Heading
-	strongs   []StrongSpan
+
+	// Strong's tags outnumber every other decoration several times over --
+	// about 314,000 spans in the KJV alone, a third of the resident size of a
+	// translation -- and are only needed once a reader switches tags on. A
+	// corpus read from disk therefore keeps the compact records and decodes
+	// them on first use.
+	strongs     []StrongSpan
+	strongRaw   []byte
+	strongRec   []uint32
+	strongTotal int
+	strongOnce  sync.Once
+	bible       *Bible
 }
 
 // VerseDecorations is the builder-side representation of a verse's optional
@@ -180,8 +192,19 @@ func (v *Verse) Headings() []Heading {
 	return v.decor.headings[v.headOff : v.headOff+v.headLen]
 }
 
-// Strongs returns the Strong's-tagged words for v, in text order.
+// Strongs returns the Strong's-tagged words for v, in text order, decoding the
+// translation's tag table on first use.
 func (v *Verse) Strongs() []StrongSpan {
+	if v == nil || v.decor == nil || v.strongLen == 0 {
+		return nil
+	}
+	v.decor.ensureStrongs()
+	return v.strongsView()
+}
+
+// strongsView reports the tag spans without decoding a pending tag table, for
+// callers that only need to know whether the corpus is consistent.
+func (v *Verse) strongsView() []StrongSpan {
 	if v == nil || v.decor == nil || v.strongLen == 0 {
 		return nil
 	}
@@ -444,7 +467,9 @@ func (b *Bible) Validate() error {
 		if err := validateSpans(v.RedLetter(), len(v.Text)); err != nil {
 			return fmt.Errorf("corpus: verse %d red letter: %w", i, err)
 		}
-		if err := validateStrongs(v.Strongs(), len(v.Text)); err != nil {
+		// A corpus read from disk validates its tag records while parsing them
+		// and decodes no table, so there is nothing here to re-check.
+		if err := validateStrongs(v.strongsView(), len(v.Text)); err != nil {
 			return fmt.Errorf("corpus: verse %d Strong's: %w", i, err)
 		}
 		for _, n := range v.Notes() {

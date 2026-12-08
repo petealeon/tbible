@@ -172,12 +172,21 @@ func open(data []byte, borrow bool) (*Bible, error) {
 	if total.italics > 0xffff || total.red > 0xffff || total.notes > 0xffff || total.headings > 0xffff {
 		return nil, fmt.Errorf("corpus: too many decoration records")
 	}
+	// The Strong's section backs a table that is only decoded if a reader asks
+	// to see tags; copied when it is not already pinned in read-only memory so
+	// that it outlives the pack body that was read into the heap.
+	if !borrow && len(strongSec) > 0 {
+		strongSec = append([]byte(nil), strongSec...)
+	}
 	b.decor = decorations{
-		italics:   make([]Span, total.italics),
-		redLetter: make([]Span, total.red),
-		notes:     make([]Note, total.notes),
-		headings:  make([]Heading, total.headings),
-		strongs:   make([]StrongSpan, total.strongs),
+		italics:     make([]Span, total.italics),
+		redLetter:   make([]Span, total.red),
+		notes:       make([]Note, total.notes),
+		headings:    make([]Heading, total.headings),
+		strongRaw:   strongSec,
+		strongRec:   make([]uint32, verseCount),
+		strongTotal: total.strongs,
+		bible:       b,
 	}
 	b.decorBuilt = true
 
@@ -235,18 +244,13 @@ func open(data []byte, borrow bool) (*Bible, error) {
 			b.decor.headings[oh+j] = Heading{Text: text, Kind: kind}
 		}
 		soff := int(binary.LittleEndian.Uint32(r[40:44]))
+		b.decor.strongRec[i] = uint32(soff)
 		for j := 0; j < c.strongs; j++ {
 			sr := strongSec[soff+j*strongRecordSize:]
 			start := int(binary.LittleEndian.Uint16(sr[0:2]))
 			end := int(binary.LittleEndian.Uint16(sr[2:4]))
 			if start < 0 || end <= start || end > len(v.Text) {
 				return nil, fmt.Errorf("corpus: verse %d Strong's span out of bounds", i)
-			}
-			b.decor.strongs[os+j] = StrongSpan{
-				Start:  start,
-				End:    end,
-				Number: binary.LittleEndian.Uint16(sr[6:8]),
-				Greek:  sr[4] == 1,
 			}
 		}
 		oi += c.italics
@@ -260,6 +264,35 @@ func open(data []byte, borrow bool) (*Bible, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+// ensureStrongs decodes the compact Strong's records into the flat table that
+// Verse.Strongs reads. It runs once, the first time any verse asks for tags.
+func (d *decorations) ensureStrongs() {
+	if d.strongs != nil || len(d.strongRaw) == 0 || d.bible == nil {
+		return
+	}
+	d.strongOnce.Do(func() {
+		spans := make([]StrongSpan, d.strongTotal)
+		for i := range d.bible.Verses {
+			v := &d.bible.Verses[i]
+			rec := int(d.strongRec[i])
+			for j := 0; j < int(v.strongLen); j++ {
+				sr := rec + j*strongRecordSize
+				if sr < 0 || sr+strongRecordSize > len(d.strongRaw) {
+					break
+				}
+				r := d.strongRaw[sr:]
+				spans[int(v.strongOff)+j] = StrongSpan{
+					Start:  int(binary.LittleEndian.Uint16(r[0:2])),
+					End:    int(binary.LittleEndian.Uint16(r[2:4])),
+					Number: binary.LittleEndian.Uint16(r[6:8]),
+					Greek:  r[4] == 1,
+				}
+			}
+		}
+		d.strongs = spans
+	})
 }
 
 func withinRecords(off, count, rec, total int) bool {

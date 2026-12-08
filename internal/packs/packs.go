@@ -123,12 +123,39 @@ func (c *countWriter) Write(p []byte) (int, error) {
 }
 
 // Read decodes a pack, verifying both section hashes.
-func Read(r io.Reader) (*Content, error) {
+func Read(r io.Reader) (*Content, error) { return readPack(r, 0) }
+
+// Decode decodes an in-memory pack.
+func Decode(data []byte) (*Content, error) {
+	return readPack(bytes.NewReader(data), unpackedSize(data))
+}
+
+// readPack decompresses a pack body. When size is known the body is allocated
+// once at its final length: io.ReadAll grows by doubling, so it passes through
+// a transient twice the size and leaves a slice with spare capacity, and a
+// loaded pack is kept for the whole session.
+func readPack(r io.Reader, size int64) (*Content, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, fmt.Errorf("pack: %w", err)
 	}
 	defer zr.Close()
+	if size > 0 {
+		body := make([]byte, size)
+		if _, err := io.ReadFull(zr, body); err != nil {
+			return nil, fmt.Errorf("pack: read: %w", err)
+		}
+		// Reading past the body is what makes gzip verify its checksum, and it
+		// catches a pack that claims to be shorter than it is.
+		switch _, err := zr.Read(make([]byte, 1)); {
+		case errors.Is(err, io.EOF):
+		case err != nil:
+			return nil, fmt.Errorf("pack: %w", err)
+		default:
+			return nil, errors.New("pack: body longer than its declared size")
+		}
+		return parseBody(body)
+	}
 	body, err := io.ReadAll(io.LimitReader(zr, 64<<20))
 	if err != nil {
 		return nil, fmt.Errorf("pack: read: %w", err)
@@ -136,8 +163,18 @@ func Read(r io.Reader) (*Content, error) {
 	return parseBody(body)
 }
 
-// Decode decodes an in-memory pack.
-func Decode(data []byte) (*Content, error) { return Read(bytes.NewReader(data)) }
+// unpackedSize reports the decompressed length gzip records in its trailer.
+// A zero result means the length is unknown and the stream is read instead.
+func unpackedSize(data []byte) int64 {
+	if len(data) < 18 || data[0] != 0x1f || data[1] != 0x8b {
+		return 0
+	}
+	n := int64(binary.LittleEndian.Uint32(data[len(data)-4:]))
+	if n <= 0 || n > 64<<20 {
+		return 0
+	}
+	return n
+}
 
 // ReadHeader decodes only the manifest at the start of a pack. It intentionally
 // skips the corpus and index checksums so listing translations stays cheap;
@@ -336,7 +373,7 @@ func Load(dir, id string) (*Content, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Decode(data)
+	return readPack(bytes.NewReader(data), unpackedSize(data))
 }
 
 // Installed lists the ids of installed packs.
