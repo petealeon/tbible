@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/petealeon/tbible/v2/internal/activity"
 	"github.com/petealeon/tbible/v2/internal/ref"
 	"github.com/petealeon/tbible/v2/internal/search"
@@ -697,11 +698,16 @@ func (m *model) renderRow(r row, width int, selected bool) string {
 	}
 	labelW := m.rowLabelWidth(width)
 	label := runewidthTruncate(r.label, labelW)
-	label = padTo(label, labelW)
+	// Pad from the plain width: measuring the styled label only to learn what
+	// the truncation already told us re-parses every escape sequence in it.
+	pad := max(0, labelW-ansi.StringWidth(label))
 	if selected {
 		label = styledSel.render(label)
 	} else {
 		label = styledLabel.render(label)
+	}
+	if pad > 0 {
+		label += strings.Repeat(" ", pad)
 	}
 	avail := max(8, width-labelW-3)
 	var body string
@@ -779,7 +785,86 @@ func (m *model) resultWindow(width, start, end int) []string {
 	return lines
 }
 
+// previewCache holds the last rendered preview pane together with the state it
+// was rendered from.
+type previewCache struct {
+	valid bool
+	key   previewKey
+	lines []string
+}
+
+// previewKey names everything the preview pane is derived from: the focused
+// row, the column size, the toggles that change its shape, and the contents of
+// the store. Two renders with equal keys would produce equal lines, so the
+// second one can reuse the first.
+type previewKey struct {
+	scr          screen
+	hasRow       bool
+	kind         rowKind
+	rowKey       string
+	rowLabel     string
+	width        int
+	height       int
+	showStrongs  bool
+	strongsFocus int
+	strongsVerse string
+	translation  string
+	parallels    uint64
+	storeRev     uint64
+	dictLoaded   bool
+}
+
+func (m *model) previewKey(width, height int) previewKey {
+	k := previewKey{
+		scr:         m.scr,
+		width:       width,
+		height:      height,
+		showStrongs: m.showStrongs,
+		translation: m.translationID,
+		parallels:   m.parallelFingerprint(),
+		storeRev:    m.store.Revision(),
+		dictLoaded:  m.strongsDict != nil,
+	}
+	if m.sel >= 0 && m.sel < len(m.flat) {
+		r := &m.flat[m.sel]
+		k.hasRow = true
+		k.kind, k.rowKey, k.rowLabel = r.kind, r.key, r.label
+	}
+	if m.showStrongs {
+		// Resolving the active tagged word can reset these, so they are only
+		// part of the key when they are actually shown.
+		k.strongsFocus = m.strongsFocus
+		k.strongsVerse = m.strongsFocusVerse
+	}
+	return k
+}
+
+// parallelFingerprint identifies the selected parallel translations, which
+// change the preview's second block without touching the focused row.
+func (m *model) parallelFingerprint() uint64 {
+	h := uint64(14695981039346656037)
+	for _, p := range m.parallel {
+		for i := 0; i < len(p.id); i++ {
+			h = (h ^ uint64(p.id[i])) * 1099511628211
+		}
+		h = (h ^ 0xff) * 1099511628211
+	}
+	return h
+}
+
 func (m *model) previewLines(width, height int) []string {
+	if m.preview.valid && m.preview.key == m.previewKey(width, height) {
+		return m.preview.lines[:len(m.preview.lines):len(m.preview.lines)]
+	}
+	lines := m.renderPreview(width, height)
+	// Key the cache from the state the render just settled into, not from the
+	// state before it: resolving Strong's focus re-anchors it to the new verse,
+	// and the next redraw should recognise the result.
+	m.preview = previewCache{valid: true, key: m.previewKey(width, height), lines: lines}
+	return lines[:len(lines):len(lines)]
+}
+
+func (m *model) renderPreview(width, height int) []string {
 	var lines []string
 	r, v, ok := m.focusedVerse()
 	if !ok {
@@ -894,9 +979,12 @@ func (m *model) searchView() string {
 			resW, prevW, hasPreview = m.width, 0, false
 		}
 	}
-	lines := fitLineSlice(m.resultWindow(m.width, start, end), resW, avail)
+	rows := m.resultWindow(m.width, start, end)
+	var lines []string
 
-	if hasPreview {
+	if !hasPreview {
+		lines = fitLineSlice(rows, resW, avail)
+	} else {
 		stacked := m.stackedSearchLayout()
 		if stacked {
 			m.syncHeatmap()
@@ -912,17 +1000,37 @@ func (m *model) searchView() string {
 				previewH, heat = avail, nil
 			}
 		}
-		right := fitLineSlice(m.previewLines(prevW, previewH), prevW, previewH)
+		right := m.previewLines(prevW, previewH)
+		if len(right) < previewH {
+			right = append(right, make([]string, previewH-len(right))...)
+		}
+		// Only the preview lines need clipping here; the heatmap fits itself.
+		rightN := len(right)
 		if heat != nil {
 			right = append(right, readerRule.Render(strings.Repeat("─", prevW)))
 			right = append(right, heat...)
 		}
-		joined := make([]string, 0, avail)
+		// Clip each result row once and keep the width it kept, so padding it
+		// into the column does not parse the same styled line a second time.
+		lines = make([]string, 0, avail)
 		rule := readerRule.Render("│")
-		for i := range lines {
-			joined = append(joined, padTo(lines[i], resW)+" "+rule+" "+right[i])
+		for i := 0; i < avail; i++ {
+			var left string
+			if i < len(rows) {
+				line, w := clipCells(rows[i], resW)
+				left = line + strings.Repeat(" ", max(0, resW-w))
+			} else {
+				left = strings.Repeat(" ", resW)
+			}
+			line := left + " " + rule + " "
+			switch {
+			case i < rightN:
+				line += truncateANSI(right[i], prevW)
+			case i < len(right):
+				line += right[i]
+			}
+			lines = append(lines, line)
 		}
-		lines = joined
 	}
 	block := strings.Join(lines, "\n")
 

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/petealeon/tbible/v2/internal/catalog"
 	"github.com/petealeon/tbible/v2/internal/clipboard"
 	"github.com/petealeon/tbible/v2/internal/corpus"
@@ -81,6 +82,12 @@ type model struct {
 	rcache        readerLayoutCache
 	notesCache    map[string]store.Note
 	notesCacheRev uint64
+
+	// preview memoises the search preview pane. The pane is pure in the
+	// focused row, the layout, and the store contents, so the cursor-blink
+	// redraw and any keystroke that keeps the same top hit reuse the previous
+	// lines instead of re-wrapping and re-styling the verse.
+	preview previewCache
 
 	help       bool
 	helpScroll int
@@ -1159,11 +1166,21 @@ func fitLines(lines []string, width, height int) string {
 }
 
 func padTo(s string, width int) string {
-	w := lipgloss.Width(s)
+	w := lineWidth(s)
 	if w >= width {
 		return truncateANSI(s, width)
 	}
 	return s + strings.Repeat(" ", width-w)
+}
+
+// lineWidth is the display width of the widest line in s. It matches
+// lipgloss.Width for single-line text without its per-call split allocation,
+// which is the case padTo and the header lines are always in.
+func lineWidth(s string) int {
+	if strings.IndexByte(s, '\n') < 0 {
+		return ansi.StringWidth(s)
+	}
+	return lipgloss.Width(s)
 }
 
 func (m *model) footer(hints string) string {

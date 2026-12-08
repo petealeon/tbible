@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/parser"
 	"github.com/mattn/go-runewidth"
 	"github.com/petealeon/tbible/v2/internal/corpus"
 	"github.com/petealeon/tbible/v2/internal/search"
@@ -89,6 +90,60 @@ func truncateANSI(s string, width int) string {
 		return s
 	}
 	return ansi.Truncate(s, width, "")
+}
+
+// clipCells cuts styled text to at most width cells and reports the exact
+// display width of what it kept. It is ansi.Truncate with the resulting width
+// returned, so a two-column layout can pad the line to the column width without
+// parsing it a second time to measure it. Escape sequences after the cut are
+// still copied through, which is what closes any style left open there.
+func clipCells(s string, width int) (string, int) {
+	var buf strings.Builder
+	if width > 0 {
+		buf.Grow(min(len(s), width))
+	}
+	pstate := parser.GroundState
+	cells := 0
+	ignoring := false
+	for i := 0; i < len(s); {
+		state, action := parser.Table.Transition(pstate, s[i])
+		if state == parser.Utf8State {
+			cluster, w := ansi.FirstGraphemeCluster(s[i:], ansi.GraphemeWidth)
+			i += len(cluster)
+			if ignoring {
+				continue
+			}
+			// Never split a wide glyph across the cut.
+			if cells+w > width {
+				ignoring = true
+				continue
+			}
+			cells += w
+			buf.WriteString(cluster)
+			pstate = parser.GroundState
+			continue
+		}
+		switch action {
+		case parser.PrintAction:
+			if cells >= width {
+				ignoring = true
+			}
+			if ignoring {
+				i++
+				continue
+			}
+			cells++
+		case parser.ExecuteAction:
+			if ignoring {
+				i++
+				continue
+			}
+		}
+		buf.WriteByte(s[i])
+		i++
+		pstate = state
+	}
+	return buf.String(), cells
 }
 
 // clipSpans returns spans overlapping [a,b), clipped to it.
