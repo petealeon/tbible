@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/petealeon/tbible/v2/internal/corpus"
@@ -292,6 +293,52 @@ func BenchmarkEmbeddedSearch(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		ix.Search(q, text, search.Options{Limit: 25})
+	}
+}
+
+// normalisedPhrases is the phrase check the embedded index used before tokens
+// were compared in place: normalise the verse and look for each phrase in it.
+func normalisedPhrases(text string, phrases [][]string) bool {
+	norm := " " + search.Normalize(text) + " "
+	for _, p := range phrases {
+		if !strings.Contains(norm, " "+strings.Join(p, " ")+" ") {
+			return false
+		}
+	}
+	return true
+}
+
+// TestPhraseVerifyMatchesNormalisedScan checks the in-place token scan against
+// the normalised string scan over every verse of the embedded KJV, for rare and
+// very common phrases alike.
+func TestPhraseVerifyMatchesNormalisedScan(t *testing.T) {
+	bible, ix, err := embedded.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(i int) string { return bible.Verses[i].Text }
+	for _, raw := range []string{`"fear not"`, `"the lord"`, `"still waters"`, `"caesar's"`, `"lord god"`} {
+		q := search.ParseQuery(raw)
+		want := 0
+		for i := range bible.Verses {
+			if normalisedPhrases(bible.Verses[i].Text, q.Phrases) {
+				want++
+			}
+		}
+		res := ix.Search(q, text, search.Options{Limit: 100000})
+		if res.Total != want {
+			t.Fatalf("%s matched %d verses, normalised scan says %d", raw, res.Total, want)
+		}
+		seen := 0
+		for _, h := range res.AllMatches {
+			if !normalisedPhrases(bible.Verses[h.Verse].Text, q.Phrases) {
+				t.Fatalf("%s kept verse %d, which the normalised scan rejects", raw, h.Verse)
+			}
+			seen++
+		}
+		if seen != want {
+			t.Fatalf("%s reported %d matches, want %d", raw, seen, want)
+		}
 	}
 }
 

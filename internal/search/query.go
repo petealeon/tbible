@@ -274,14 +274,17 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 
 	// Phrase verification and exclusions.
 	excluded := ix.exclusionSet(q.Exclude)
-	verify := len(q.Phrases) > 0 && text != nil
+	var verify *phraseMatcher
+	if len(q.Phrases) > 0 && text != nil {
+		verify = newPhraseMatcher(q.Phrases)
+	}
 	kept := hits[:0]
 	for _, h := range hits {
 		if _, bad := excluded[h.verse]; bad {
 			continue
 		}
-		if verify {
-			if !containsAllPhrases(text(int(h.verse)), q.Phrases) {
+		if verify != nil {
+			if !verify.matches(text(int(h.verse))) {
 				continue
 			}
 			h.weight += 8 * float64(len(q.Phrases))
@@ -639,16 +642,6 @@ func (ix *Index) exclusionSet(terms []string) map[uint32]struct{} {
 		}
 	}
 	return out
-}
-
-func containsAllPhrases(text string, phrases [][]string) bool {
-	norm := " " + Normalize(text) + " "
-	for _, p := range phrases {
-		if !strings.Contains(norm, " "+strings.Join(p, " ")+" ") {
-			return false
-		}
-	}
-	return true
 }
 
 // Suggest returns dictionary terms starting with prefix, useful for
