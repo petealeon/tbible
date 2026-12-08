@@ -719,26 +719,62 @@ func runewidthTruncate(s string, width int) string {
 	return truncateANSI(s, width)
 }
 
+// emptyResultLines is the placeholder shown when a query matches nothing.
+func (m *model) emptyResultLines() []string {
+	return []string{
+		mutedStyle.Render("No matches."),
+		"",
+		mutedStyle.Render("Try a reference like John 3:16, a book name like Romans,"),
+		mutedStyle.Render("a word like shepherd, or a phrase in \"double quotes\"."),
+	}
+}
+
+// resultLineCount is the number of lines resultLines would produce.
+func (m *model) resultLineCount() int {
+	if len(m.sections) == 0 {
+		return len(m.emptyResultLines())
+	}
+	return m.totalLines
+}
+
 func (m *model) resultLines(width int) []string {
-	var lines []string
+	return m.resultWindow(width, 0, m.resultLineCount())
+}
+
+// resultWindow renders only the lines in [start, end). The screen shows one
+// window of a long result list, so styling every row on the way to that window
+// was most of its per-keystroke cost.
+func (m *model) resultWindow(width, start, end int) []string {
+	lines := make([]string, 0, max(0, end-start))
+	at := 0
+	visible := func() bool { return at >= start && at < end }
 	for i, sec := range m.sections {
 		if i > 0 {
-			lines = append(lines, "")
+			if visible() {
+				lines = append(lines, "")
+			}
+			at++
 		}
-		title := sectionStyle.Render(strings.ToUpper(sec.title))
-		count := mutedStyle.Render(fmt.Sprintf("  %d", sec.end-sec.start))
-		lines = append(lines, title+count)
+		if visible() {
+			title := sectionStyle.Render(strings.ToUpper(sec.title))
+			count := mutedStyle.Render(fmt.Sprintf("  %d", sec.end-sec.start))
+			lines = append(lines, title+count)
+		}
+		at++
 		for j := sec.start; j < sec.end; j++ {
-			lines = append(lines, m.renderRow(m.flat[j], width, j == m.sel))
+			if visible() {
+				lines = append(lines, m.renderRow(m.flat[j], width, j == m.sel))
+			}
+			at++
 		}
 	}
-	if len(lines) == 0 {
-		lines = append(lines,
-			mutedStyle.Render("No matches."),
-			"",
-			mutedStyle.Render("Try a reference like John 3:16, a book name like Romans,"),
-			mutedStyle.Render("a word like shepherd, or a phrase in \"double quotes\"."),
-		)
+	if len(m.sections) == 0 {
+		for _, line := range m.emptyResultLines() {
+			if visible() {
+				lines = append(lines, line)
+			}
+			at++
+		}
 	}
 	return lines
 }
@@ -845,9 +881,9 @@ func (m *model) searchView() string {
 
 	avail := max(1, m.height-6)
 	m.ensureVisible(avail)
-	all := m.resultLines(m.width)
-	start := min(m.scroll, max(0, len(all)-1))
-	end := min(len(all), start+avail)
+	total := m.resultLineCount()
+	start := min(m.scroll, max(0, total-1))
+	end := min(total, start+avail)
 
 	hasPreview := m.width >= 110
 	resW, prevW := m.width, 0
@@ -858,7 +894,7 @@ func (m *model) searchView() string {
 			resW, prevW, hasPreview = m.width, 0, false
 		}
 	}
-	lines := fitLineSlice(all[start:end], resW, avail)
+	lines := fitLineSlice(m.resultWindow(m.width, start, end), resW, avail)
 
 	if hasPreview {
 		stacked := m.stackedSearchLayout()

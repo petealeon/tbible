@@ -74,6 +74,14 @@ type model struct {
 	calendar calendarModel
 	heat     heatmapModel
 
+	// The reader rebuilds its layout on most keystrokes, so the chapter's
+	// lines are memoised per verse and notes are cached until the store
+	// changes. Together they keep cursor movement off the wrapping and
+	// styling paths.
+	rcache        readerLayoutCache
+	notesCache    map[string]store.Note
+	notesCacheRev uint64
+
 	help       bool
 	helpScroll int
 
@@ -219,7 +227,6 @@ func newModel(b *corpus.Bible, ix *search.Index, st *store.Store) *model {
 	m.reader.showNumbers = s.VerseNumbers
 	m.reader.showNotes = s.Footnotes
 	m.reader.showStrongs = s.Strongs
-	m.ensureDictionary()
 	if warning := st.Warning(); warning != "" {
 		m.setStatus(warning, true)
 	}
@@ -228,6 +235,11 @@ func newModel(b *corpus.Bible, ix *search.Index, st *store.Store) *model {
 }
 
 func (m *model) Init() tea.Cmd {
+	// With Strong's already enabled the lexicon is parsed in the background so
+	// the first frame is drawn immediately; the summaries appear when it lands.
+	if m.showStrongs && m.strongsDict == nil {
+		return tea.Batch(textinput.Blink, loadStrongs())
+	}
 	return textinput.Blink
 }
 
@@ -251,6 +263,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case savedMsg:
 		if msg.err != nil {
 			m.setStatus("Save failed: "+msg.err.Error(), true)
+		}
+		return m, nil
+	case strongsReadyMsg:
+		if msg.err == nil {
+			m.strongsDict = msg.dict
 		}
 		return m, nil
 	case transRebuildMsg:
@@ -390,6 +407,17 @@ func (m *model) userNotes() map[string]store.Note {
 		out[n.Key] = n
 	}
 	return out
+}
+
+// notesByKey caches userNotes until the store's note revision changes.
+func (m *model) notesByKey() map[string]store.Note {
+	rev := m.store.Revision()
+	if m.notesCache != nil && m.notesCacheRev == rev {
+		return m.notesCache
+	}
+	m.notesCache = m.userNotes()
+	m.notesCacheRev = rev
+	return m.notesCache
 }
 
 func (m *model) currentSettings() store.Settings {

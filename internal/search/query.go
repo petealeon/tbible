@@ -1,8 +1,9 @@
 package search
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -229,65 +230,67 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 		lists = append(lists, l)
 	}
 
-	scores := ix.intersect(lists, opts)
-	if len(scores) == 0 && len(lists) > 1 {
+	hits := ix.intersect(lists, opts)
+	if len(hits) == 0 && len(lists) > 1 {
 		// Leave-one-out fallback: prefer verses that match all but one term
-		// over a plain union, which lets a single common term dominate.
-		scores = make(map[uint32]float64)
+		// over a plain union, which lets a single common term dominate. Each
+		// partition keeps the best score a verse earned, so the merge needs a
+		// map only on this rare path.
+		best := make(map[uint32]float64)
 		for i := range lists {
 			part := make([][]weighted, 0, len(lists)-1)
 			part = append(part, lists[:i]...)
 			part = append(part, lists[i+1:]...)
-			for v, s := range ix.intersect(part, opts) {
-				if cur, ok := scores[v]; !ok || s > cur {
-					scores[v] = s
+			for _, h := range ix.intersect(part, opts) {
+				if cur, ok := best[h.verse]; !ok || h.weight > cur {
+					best[h.verse] = h.weight
 				}
 			}
 		}
-		if len(scores) > 0 {
+		if len(best) > 0 {
 			res.Relaxed = true
+			hits = make([]weighted, 0, len(best))
+			for v, s := range best {
+				hits = append(hits, weighted{verse: v, weight: s})
+			}
 		} else {
-			scores = ix.union(lists, opts)
-			res.Relaxed = len(scores) > 0
+			hits = ix.union(lists, opts)
+			res.Relaxed = len(hits) > 0
 		}
 	}
-	if len(scores) == 0 {
+	if len(hits) == 0 {
 		return res
 	}
 
 	// Phrase verification and exclusions.
 	excluded := ix.exclusionSet(q.Exclude)
-	if len(q.Phrases) > 0 && text != nil {
-		for v := range scores {
-			if !containsAllPhrases(text(int(v)), q.Phrases) {
-				delete(scores, v)
+	verify := len(q.Phrases) > 0 && text != nil
+	kept := hits[:0]
+	for _, h := range hits {
+		if _, bad := excluded[h.verse]; bad {
+			continue
+		}
+		if verify {
+			if !containsAllPhrases(text(int(h.verse)), q.Phrases) {
 				continue
 			}
-			scores[v] += 8 * float64(len(q.Phrases))
+			h.weight += 8 * float64(len(q.Phrases))
 		}
+		kept = append(kept, h)
 	}
-	for v := range scores {
-		if _, bad := excluded[v]; bad {
-			delete(scores, v)
-		}
-	}
+	hits = kept
 
-	res.Total = len(scores)
-	hits := make([]Hit, 0, len(scores))
-	for v, s := range scores {
-		hits = append(hits, Hit{Verse: int(v), Score: s})
+	res.Total = len(hits)
+	all := make([]Hit, len(hits))
+	for i, h := range hits {
+		all[i] = Hit{Verse: int(h.verse), Score: h.weight}
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
-		}
-		return hits[i].Verse < hits[j].Verse
-	})
-	res.AllHits = hits
-	if len(hits) > opts.Limit {
-		hits = hits[:opts.Limit]
+	slices.SortFunc(all, compareHits)
+	res.AllHits = all
+	if len(all) > opts.Limit {
+		all = all[:opts.Limit]
 	}
-	res.Hits = hits
+	res.Hits = all
 	res.Words = terms
 	for i := range res.Words {
 		res.Words[i] = strings.TrimSuffix(res.Words[i], "*")
@@ -305,13 +308,36 @@ const (
 	bm25B  = 0.75
 )
 
-func (ix *Index) score(e *tokenEntry, p posting) float64 {
+// compareHits orders hits by descending score, then ascending verse, so ties
+// are presented in canonical order. The comparisons are written out rather
+// than routed through cmp.Compare because this runs O(n log n) times for every
+// keystroke and the generic call is not inlined.
+func compareHits(a, b Hit) int {
+	switch {
+	case a.Score > b.Score:
+		return -1
+	case a.Score < b.Score:
+		return 1
+	case a.Verse < b.Verse:
+		return -1
+	case a.Verse > b.Verse:
+		return 1
+	}
+	return 0
+}
+
+// idf is fixed for a term, so it is computed once per token rather than once
+// per posting.
+func (ix *Index) idf(e *tokenEntry) float64 {
+	n := float64(ix.verseCount)
+	df := float64(e.docFreq)
+	return math.Log(1 + (n-df+0.5)/(df+0.5))
+}
+
+func (ix *Index) tfScore(idf float64, p posting) float64 {
 	if int(p.verse) >= len(ix.docLen) {
 		return 0
 	}
-	n := float64(ix.verseCount)
-	df := float64(e.docFreq)
-	idf := math.Log(1 + (n-df+0.5)/(df+0.5))
 	tf := float64(p.tf)
 	dl := float64(ix.docLen[p.verse])
 	avg := ix.avgLen
@@ -329,10 +355,11 @@ func (ix *Index) postingList(token string, prefix bool) []weighted {
 			return nil
 		}
 		e := &ix.tokens[i]
+		idf := ix.idf(e)
 		out := make([]weighted, int(e.docFreq))
 		j := 0
 		ix.forEachPosting(e, func(p posting) {
-			out[j] = weighted{verse: p.verse, weight: ix.score(e, p)}
+			out[j] = weighted{verse: p.verse, weight: ix.tfScore(idf, p)}
 			j++
 		})
 		return out
@@ -341,15 +368,16 @@ func (ix *Index) postingList(token string, prefix bool) []weighted {
 	merged := make(map[uint32]float64)
 	for i := lo; i < hi; i++ {
 		e := &ix.tokens[i]
+		idf := ix.idf(e)
 		ix.forEachPosting(e, func(p posting) {
-			merged[p.verse] += ix.score(e, p) * 0.75
+			merged[p.verse] += ix.tfScore(idf, p) * 0.75
 		})
 	}
 	out := make([]weighted, 0, len(merged))
 	for v, w := range merged {
 		out = append(out, weighted{verse: v, weight: w})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].verse < out[j].verse })
+	slices.SortFunc(out, func(a, b weighted) int { return cmp.Compare(a.verse, b.verse) })
 	return out
 }
 
@@ -369,43 +397,85 @@ func (ix *Index) allowed(v uint32, opts Options) bool {
 	}
 }
 
-func (ix *Index) intersect(lists [][]weighted, opts Options) map[uint32]float64 {
+// intersect returns the verses present in every list with their weights summed,
+// in ascending verse order. Every postingList is already ascending, so this
+// walks the lists in step instead of building a hash map per pair.
+func (ix *Index) intersect(lists [][]weighted, opts Options) []weighted {
 	if len(lists) == 0 {
 		return nil
 	}
-	// Start from the shortest list.
-	sort.Slice(lists, func(i, j int) bool { return len(lists[i]) < len(lists[j]) })
-	scores := make(map[uint32]float64, len(lists[0]))
-	for _, p := range lists[0] {
+	// Start from the shortest list: every candidate must appear in it.
+	shortest := 0
+	for i := range lists {
+		if len(lists[i]) < len(lists[shortest]) {
+			shortest = i
+		}
+	}
+	cur := make([]weighted, 0, len(lists[shortest]))
+	for _, p := range lists[shortest] {
 		if ix.allowed(p.verse, opts) {
-			scores[p.verse] = p.weight
+			cur = append(cur, p)
 		}
 	}
-	for _, list := range lists[1:] {
-		if len(scores) == 0 {
-			return scores
+	for i, list := range lists {
+		if i == shortest || len(cur) == 0 {
+			continue
 		}
-		next := make(map[uint32]float64, len(scores))
-		for _, p := range list {
-			if s, ok := scores[p.verse]; ok && ix.allowed(p.verse, opts) {
-				next[p.verse] = s + p.weight
-			}
-		}
-		scores = next
+		cur = intersectSorted(cur, list)
 	}
-	return scores
+	return cur
 }
 
-func (ix *Index) union(lists [][]weighted, opts Options) map[uint32]float64 {
-	scores := make(map[uint32]float64)
-	for _, list := range lists {
-		for _, p := range list {
-			if ix.allowed(p.verse, opts) {
-				scores[p.verse] += p.weight
-			}
+// intersectSorted keeps the verses cur and list share, summing their weights.
+// Both are ascending by verse, so one pass suffices; it compacts cur in place.
+func intersectSorted(cur, list []weighted) []weighted {
+	out := cur[:0]
+	i, j := 0, 0
+	for i < len(cur) && j < len(list) {
+		switch a, b := cur[i].verse, list[j].verse; {
+		case a < b:
+			i++
+		case a > b:
+			j++
+		default:
+			out = append(out, weighted{verse: a, weight: cur[i].weight + list[j].weight})
+			i++
+			j++
 		}
 	}
-	return scores
+	return out
+}
+
+// union returns every posting from lists in ascending verse order with weights
+// summed per verse.
+func (ix *Index) union(lists [][]weighted, opts Options) []weighted {
+	total := 0
+	for _, list := range lists {
+		total += len(list)
+	}
+	if total == 0 {
+		return nil
+	}
+	all := make([]weighted, 0, total)
+	for _, list := range lists {
+		all = append(all, list...)
+	}
+	slices.SortFunc(all, func(a, b weighted) int { return cmp.Compare(a.verse, b.verse) })
+	merged := all[:0]
+	for _, p := range all {
+		if n := len(merged); n > 0 && merged[n-1].verse == p.verse {
+			merged[n-1].weight += p.weight
+			continue
+		}
+		merged = append(merged, p)
+	}
+	kept := merged[:0]
+	for _, p := range merged {
+		if ix.allowed(p.verse, opts) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }
 
 func (ix *Index) exclusionSet(terms []string) map[uint32]struct{} {

@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/petealeon/tbible/v2/internal/corpus"
 	"github.com/petealeon/tbible/v2/internal/ref"
+	"github.com/petealeon/tbible/v2/internal/store"
 )
 
 // readerModel holds the reading position and per-screen display options.
@@ -74,122 +75,208 @@ func (m *model) readerMaxVerse() int {
 	return 1
 }
 
+// readerLayoutKey identifies everything that decides how a chapter is laid
+// out. The cursor is deliberately absent: it restyles one verse, which the
+// per-verse cache handles.
+type readerLayoutKey struct {
+	bookID, chapter   uint16
+	width             int
+	numbers, notes    bool
+	strongs           bool
+	selFirst, selLast uint16
+	inSelection       bool
+	notesRev          uint64
+	parallel          string
+}
+
+// readerVerseKey identifies one verse's lines inside a cached layout.
+type readerVerseKey struct {
+	verse    int
+	first    bool
+	selected bool
+	active   int
+}
+
+// readerLayoutCache holds one chapter's laid-out lines. Without it every
+// keystroke re-wrapped and re-styled the whole chapter.
+type readerLayoutCache struct {
+	key    readerLayoutKey
+	valid  bool
+	chunks map[readerVerseKey][]readerLine
+}
+
+// readerContext carries the chapter-wide inputs every verse shares.
+type readerContext struct {
+	width         int
+	notes         map[string]store.Note
+	selFirst      uint16
+	selLast       uint16
+	inSelection   bool
+	activeStrongs bool
+}
+
 // readerLayout renders the chapter into styled lines and records the first
-// line of every verse for cursor tracking.
+// line of every verse for cursor tracking. Layout is cached per chapter and
+// display option, and each verse is rendered once per state, so moving the
+// cursor re-renders only the verses whose marker or Strong's focus changed.
 func (m *model) readerLayout(width int) ([]readerLine, map[int]int) {
 	width = max(10, width)
 	verses := m.bible.ChapterVerses(m.reader.bookID, m.reader.chapter)
-	notes := m.userNotes()
-	selFirst, selLast, inSelection := m.selectionInChapter(m.reader.chapter)
+
+	key := readerLayoutKey{
+		bookID:   m.reader.bookID,
+		chapter:  m.reader.chapter,
+		width:    width,
+		numbers:  m.reader.showNumbers,
+		notes:    m.reader.showNotes,
+		strongs:  m.reader.showStrongs,
+		notesRev: m.store.Revision(),
+		parallel: m.translationID + "|" + strings.Join(m.parallelIDs, ","),
+	}
+	key.selFirst, key.selLast, key.inSelection = m.selectionInChapter(m.reader.chapter)
+
+	cache := &m.rcache
+	if !cache.valid || cache.key != key {
+		cache.key = key
+		cache.valid = true
+		cache.chunks = make(map[readerVerseKey][]readerLine, len(verses))
+	}
+
+	ctx := readerContext{
+		width:         width,
+		notes:         m.notesByKey(),
+		selFirst:      key.selFirst,
+		selLast:       key.selLast,
+		inSelection:   key.inSelection,
+		activeStrongs: m.reader.showStrongs,
+	}
+
 	lines := make([]readerLine, 0, len(verses)*3)
 	verseLine := make(map[int]int, len(verses))
-
 	for i := range verses {
 		v := &verses[i]
 		vn := int(v.Number)
 		verseLine[vn] = len(lines)
 
-		if len(v.Headings()) > 0 {
-			if len(lines) > 0 {
-				lines = append(lines, readerLine{verse: vn})
-			}
-			for _, h := range v.Headings() {
-				style := sectionHead
-				if h.Kind == "title" {
-					style = noteStyle
-				}
-				for _, rg := range wrapRanges(h.Text, width-2) {
-					lines = append(lines, readerLine{text: "  " + style.Render(h.Text[rg.Start:rg.End]), verse: vn})
-				}
-			}
-			lines = append(lines, readerLine{verse: vn})
-		} else if i > 0 && v.Flags&corpus.FlagParagraph != 0 {
-			lines = append(lines, readerLine{verse: vn})
-		}
-
 		selected := m.reader.verse == vn
-		poetry := v.Flags&corpus.FlagPoetry != 0
-
-		marker := "  "
-		num := ""
-		if inSelection && vn >= int(selFirst) && vn <= int(selLast) {
-			marker = cursorMarker.Render("┃ ")
-		}
-		if selected {
-			marker = cursorMarker.Render("▌ ")
-		}
-		if m.reader.showNumbers {
-			if selected {
-				num = cursorNum.Render(padLeft(fmt.Sprintf("%d", vn), 3)) + " "
-			} else {
-				num = verseNumStyle.Render(padLeft(fmt.Sprintf("%d", vn), 3)) + " "
-			}
-		} else if selected {
-			num = cursorMarker.Render("› ")
-		}
-		indent := ""
-		if poetry {
-			indent = "    "
-		}
-		prefix := marker + indent + num
-		prefixWidth := lipgloss.Width(prefix)
-		textWidth := max(8, width-prefixWidth)
-		pad := strings.Repeat(" ", prefixWidth)
-		strongs := v.Strongs()
 		active := -1
-		if m.reader.showStrongs && vn == m.reader.verse {
+		if selected && ctx.activeStrongs {
 			if _, idx, _, ok := m.focusedStrongs(); ok {
 				active = idx
 			}
 		}
-		ranges := wrapVerseRanges(v.Text, textWidth, strongs, m.reader.showStrongs)
-		for j, rg := range ranges {
-			text := renderVerseRange(v.Text, rg.Start, rg.End, v.Italics(), v.RedLetter(), strongs, active, m.reader.showStrongs)
-			if j == 0 {
-				lines = append(lines, readerLine{text: prefix + text, verse: vn})
-			} else {
-				lines = append(lines, readerLine{text: pad + text, verse: vn})
-			}
+		vk := readerVerseKey{verse: vn, first: i == 0, selected: selected, active: active}
+		chunk, cached := cache.chunks[vk]
+		if !cached {
+			chunk = m.renderReaderVerse(i, v, vn, selected, active, &ctx)
+			cache.chunks[vk] = chunk
 		}
-		for _, line := range m.parallelVerseLines(v, width-max(2, prefixWidth)) {
-			lines = append(lines, readerLine{text: pad + line, verse: vn})
-		}
-
-		if m.reader.showNotes {
-			noteWidth := max(8, width-5)
-			if note, ok := notes[ref.Reference{BookID: v.BookID, Chapter: v.Chapter, Verse: v.Number}.Key()]; ok {
-				body := strings.TrimSpace(note.Body)
-				if body != "" {
-					for j, text := range wrapTextLines(body, noteWidth) {
-						prefix := "          "
-						if j == 0 {
-							prefix = "   ✎ Your note: "
-						}
-						lines = append(lines, readerLine{
-							text:  userNoteStyle.Render(prefix + text),
-							verse: vn,
-						})
-					}
-				}
-			}
-			for _, n := range v.Notes() {
-				for j, rg := range wrapRanges(n.Text, noteWidth) {
-					prefix := "     "
-					if j == 0 {
-						prefix = "   ↳ "
-					}
-					lines = append(lines, readerLine{
-						text:  mutedStyle.Render(prefix) + noteStyle.Render(n.Text[rg.Start:rg.End]),
-						verse: vn,
-					})
-				}
-			}
-		}
+		lines = append(lines, chunk...)
 	}
 	if len(lines) == 0 {
 		lines = append(lines, readerLine{text: mutedStyle.Render("This chapter has no verses."), verse: 1})
 	}
 	return lines, verseLine
+}
+
+// renderReaderVerse lays out one verse. Its output depends only on its
+// arguments and the chapter-wide context, which is what makes caching it per
+// verse safe.
+func (m *model) renderReaderVerse(i int, v *corpus.Verse, vn int, selected bool, active int, ctx *readerContext) []readerLine {
+	var lines []readerLine
+
+	if len(v.Headings()) > 0 {
+		// A heading is separated from the previous verse only when lines
+		// already precede it, which is every verse but a chapter's first.
+		if i > 0 {
+			lines = append(lines, readerLine{verse: vn})
+		}
+		for _, h := range v.Headings() {
+			style := sectionHead
+			if h.Kind == "title" {
+				style = noteStyle
+			}
+			for _, rg := range wrapRanges(h.Text, ctx.width-2) {
+				lines = append(lines, readerLine{text: "  " + style.Render(h.Text[rg.Start:rg.End]), verse: vn})
+			}
+		}
+		lines = append(lines, readerLine{verse: vn})
+	} else if i > 0 && v.Flags&corpus.FlagParagraph != 0 {
+		lines = append(lines, readerLine{verse: vn})
+	}
+
+	poetry := v.Flags&corpus.FlagPoetry != 0
+
+	marker := "  "
+	num := ""
+	if ctx.inSelection && vn >= int(ctx.selFirst) && vn <= int(ctx.selLast) {
+		marker = cursorMarker.Render("┃ ")
+	}
+	if selected {
+		marker = cursorMarker.Render("▌ ")
+	}
+	if m.reader.showNumbers {
+		if selected {
+			num = cursorNum.Render(padLeft(fmt.Sprintf("%d", vn), 3)) + " "
+		} else {
+			num = verseNumStyle.Render(padLeft(fmt.Sprintf("%d", vn), 3)) + " "
+		}
+	} else if selected {
+		num = cursorMarker.Render("› ")
+	}
+	indent := ""
+	if poetry {
+		indent = "    "
+	}
+	prefix := marker + indent + num
+	prefixWidth := lipgloss.Width(prefix)
+	textWidth := max(8, ctx.width-prefixWidth)
+	pad := strings.Repeat(" ", prefixWidth)
+	strongs := v.Strongs()
+	ranges := wrapVerseRanges(v.Text, textWidth, strongs, m.reader.showStrongs)
+	for j, rg := range ranges {
+		text := renderVerseRange(v.Text, rg.Start, rg.End, v.Italics(), v.RedLetter(), strongs, active, m.reader.showStrongs)
+		if j == 0 {
+			lines = append(lines, readerLine{text: prefix + text, verse: vn})
+		} else {
+			lines = append(lines, readerLine{text: pad + text, verse: vn})
+		}
+	}
+	for _, line := range m.parallelVerseLines(v, ctx.width-max(2, prefixWidth)) {
+		lines = append(lines, readerLine{text: pad + line, verse: vn})
+	}
+
+	if m.reader.showNotes {
+		noteWidth := max(8, ctx.width-5)
+		if note, ok := ctx.notes[ref.Reference{BookID: v.BookID, Chapter: v.Chapter, Verse: v.Number}.Key()]; ok {
+			body := strings.TrimSpace(note.Body)
+			if body != "" {
+				for j, text := range wrapTextLines(body, noteWidth) {
+					label := "          "
+					if j == 0 {
+						label = "   ✎ Your note: "
+					}
+					lines = append(lines, readerLine{
+						text:  userNoteStyle.Render(label + text),
+						verse: vn,
+					})
+				}
+			}
+		}
+		for _, n := range v.Notes() {
+			for j, rg := range wrapRanges(n.Text, noteWidth) {
+				label := "     "
+				if j == 0 {
+					label = "   ↳ "
+				}
+				lines = append(lines, readerLine{
+					text:  mutedStyle.Render(label) + noteStyle.Render(n.Text[rg.Start:rg.End]),
+					verse: vn,
+				})
+			}
+		}
+	}
+	return lines
 }
 
 // ensureReaderCursor scrolls the body so the cursor verse stays visible.

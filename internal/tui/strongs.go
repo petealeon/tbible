@@ -9,22 +9,56 @@ import (
 	"github.com/petealeon/tbible/v2/internal/corpus"
 	"github.com/petealeon/tbible/v2/internal/embedded"
 	"github.com/petealeon/tbible/v2/internal/ref"
+	"github.com/petealeon/tbible/v2/internal/strongs"
 )
+
+// strongsReadyMsg delivers the lexicon parsed off the UI goroutine.
+type strongsReadyMsg struct {
+	dict *strongs.Dictionary
+	err  error
+}
+
+// loadStrongs parses the embedded lexicon in the background. Decompressing and
+// decoding it costs roughly 100 ms, long enough to be a visible pause at
+// startup, so the first frame draws with corpus-supplied tags only and the
+// dictionary summaries fill in once this completes.
+func loadStrongs() tea.Cmd {
+	return func() tea.Msg {
+		dict, err := embedded.Strongs()
+		return strongsReadyMsg{dict: dict, err: err}
+	}
+}
+
+// dictionary returns the lexicon, loading it on first use. Startup prefetches
+// it in the background, and this guarantees a summary drawn before that lands
+// still resolves instead of silently going missing.
+func (m *model) dictionary() *strongs.Dictionary {
+	if m.strongsDict == nil {
+		dict, err := embedded.Strongs()
+		if err != nil {
+			return nil
+		}
+		m.strongsDict = dict
+	}
+	return m.strongsDict
+}
 
 // toggleStrongs shows or hides inline Strong's numbers. When enabled it also
 // focuses the first tagged word in the current verse.
 func (m *model) toggleStrongs() tea.Cmd {
 	m.showStrongs = !m.showStrongs
 	m.reader.showStrongs = m.showStrongs
-	if m.showStrongs {
-		m.ensureDictionary()
-		if spans, _, _, ok := m.focusedStrongs(); ok {
-			m.setStatus(fmt.Sprintf("Strong's on · %d tagged words · w/W move · K dictionary", len(spans)), false)
-		} else {
-			m.setStatus("Strong's on · w/W move · K dictionary", false)
-		}
-	} else {
+	if !m.showStrongs {
 		m.setStatus("Strong's numbers off", false)
+		return m.SaveSettings()
+	}
+	if spans, _, _, ok := m.focusedStrongs(); ok {
+		m.setStatus(fmt.Sprintf("Strong's on · %d tagged words · w/W move · K dictionary", len(spans)), false)
+	} else {
+		m.setStatus("Strong's on · w/W move · K dictionary", false)
+	}
+	if m.strongsDict == nil {
+		return tea.Batch(m.SaveSettings(), loadStrongs())
 	}
 	return m.SaveSettings()
 }
@@ -137,10 +171,11 @@ func (m *model) strongsEntry() (string, corpus.StrongSpan, bool) {
 	m.strongsIndex = min(max(m.strongsIndex, 0), len(m.strongsSpans)-1)
 	s := m.strongsSpans[m.strongsIndex]
 	word := strongWord(&corpus.Verse{Text: m.strongsText}, s)
-	if m.strongsDict == nil {
+	dict := m.dictionary()
+	if dict == nil {
 		return word, s, false
 	}
-	_, ok := m.strongsDict.Lookup(s.Greek, s.Number)
+	_, ok := dict.Lookup(s.Greek, s.Number)
 	return word, s, ok
 }
 
@@ -194,7 +229,7 @@ func (m *model) strongsView() string {
 	word, span, ok := m.strongsEntry()
 
 	var lines []string
-	if !ok || m.strongsDict == nil {
+	if !ok || m.dictionary() == nil {
 		lines = append(lines,
 			mutedStyle.Render("STRONG'S DICTIONARY"),
 			"",
@@ -203,7 +238,7 @@ func (m *model) strongsView() string {
 			footerStyle.Render("Esc close"),
 		)
 	} else {
-		e, _ := m.strongsDict.Lookup(span.Greek, span.Number)
+		e, _ := m.dictionary().Lookup(span.Greek, span.Number)
 		title := sectionStyle.Render("STRONG'S") + mutedStyle.Render("  "+m.strongsVerse)
 		count := mutedStyle.Render(fmt.Sprintf("  %d/%d", m.strongsIndex+1, len(m.strongsSpans)))
 		lines = append(lines, title+count, "")
@@ -239,13 +274,14 @@ func (m *model) strongsView() string {
 // strongsSummary renders a short dictionary note for the focused tagged word
 // in v, used by the reader sidebar and the search preview.
 func (m *model) strongsSummary(v *corpus.Verse, width int) []string {
-	if v == nil || len(v.Strongs()) == 0 || m.strongsDict == nil {
+	dict := m.dictionary()
+	if v == nil || len(v.Strongs()) == 0 || dict == nil {
 		return nil
 	}
 	spans := v.Strongs()
 	idx := m.activeStrongsIndex(v)
 	span := spans[idx]
-	e, ok := m.strongsDict.Lookup(span.Greek, span.Number)
+	e, ok := dict.Lookup(span.Greek, span.Number)
 	if !ok {
 		return nil
 	}
@@ -267,12 +303,13 @@ func (m *model) strongsSummary(v *corpus.Verse, width int) []string {
 
 // shortStrongsSummary is a one-line variant for constrained panels.
 func (m *model) shortStrongsSummary(v *corpus.Verse, width int) string {
-	if v == nil || len(v.Strongs()) == 0 || m.strongsDict == nil {
+	dict := m.dictionary()
+	if v == nil || len(v.Strongs()) == 0 || dict == nil {
 		return ""
 	}
 	spans := v.Strongs()
 	span := spans[m.activeStrongsIndex(v)]
-	e, ok := m.strongsDict.Lookup(span.Greek, span.Number)
+	e, ok := dict.Lookup(span.Greek, span.Number)
 	if !ok {
 		return ""
 	}
@@ -284,16 +321,4 @@ func (m *model) shortStrongsSummary(v *corpus.Verse, width int) string {
 		s += "  " + mutedStyle.Render(truncateANSI(e.Gloss, max(1, width-14)))
 	}
 	return truncateANSI(s, width)
-}
-
-// ensureDictionary loads the dictionary when Strong's display is enabled.
-func (m *model) ensureDictionary() {
-	if !m.showStrongs || m.strongsDict != nil {
-		return
-	}
-	dict, err := embedded.Strongs()
-	if err != nil {
-		return
-	}
-	m.strongsDict = dict
 }

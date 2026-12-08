@@ -84,6 +84,9 @@ type Store struct {
 	state     State
 	warning   string
 	ephemeral bool
+	// rev increases whenever notes change, letting the UI cache derived
+	// views (such as the reader layout) and rebuild only when they are stale.
+	rev uint64
 }
 
 // DefaultPath returns the platform configuration path for state.json.
@@ -236,6 +239,14 @@ func (s *Store) Warning() string {
 
 // Path returns the backing file path.
 func (s *Store) Path() string { return s.path }
+
+// Revision reports a counter that changes whenever notes change. Callers use
+// it to invalidate cached renderings derived from notes.
+func (s *Store) Revision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rev
+}
 
 // Save writes the state atomically.
 func (s *Store) Save() error {
@@ -447,6 +458,7 @@ func (s *Store) SetNote(key, ref, body string) error {
 	if body != "" {
 		s.state.Notes = append([]Note{{Key: key, Ref: ref, Body: body, At: time.Now()}}, s.state.Notes...)
 	}
+	s.rev++
 	return s.saveLocked()
 }
 
