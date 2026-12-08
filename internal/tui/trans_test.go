@@ -64,6 +64,35 @@ func TestTranslationChangesDeferSearchRebuild(t *testing.T) {
 	}
 }
 
+func TestParallelLoadsAfterFirstFrame(t *testing.T) {
+	m := testModel(t)
+	dir := t.TempDir()
+	installTranslationPack(t, dir, "one")
+	m.packLib = library.New(dir)
+	m.parallelIDs = []string{"one"}
+
+	cmd := m.loadParallelCmd()
+	if cmd == nil {
+		t.Fatal("no command to load the selected parallels")
+	}
+	if len(m.parallel) != 0 {
+		t.Fatal("parallels were opened before the command ran")
+	}
+	// A selection changed while loading must win over the set in flight.
+	m.parallelIDs = []string{}
+	updated, _ := m.Update(cmd())
+	if len(updated.(*model).parallel) != 0 {
+		t.Fatal("a superseded parallel load was applied")
+	}
+
+	m.parallelIDs = []string{"one"}
+	updated, _ = m.Update(m.loadParallelCmd()())
+	loaded := updated.(*model)
+	if len(loaded.parallel) != 1 || loaded.parallel[0].id != "one" {
+		t.Fatalf("parallel views = %+v after the load landed", loaded.parallel)
+	}
+}
+
 func TestParallelToggleReusesLoadedViews(t *testing.T) {
 	m := testModel(t)
 	dir := t.TempDir()

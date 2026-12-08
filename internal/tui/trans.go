@@ -112,6 +112,44 @@ func (m *model) setParallel(ids []string) {
 
 func (m *model) loadParallel() { m.setParallel(m.parallelIDs) }
 
+// parallelLoadedMsg delivers parallel translations opened away from the
+// startup path. ids carries the selection they were opened for, so a selection
+// changed while they were loading is not overwritten by the older set.
+type parallelLoadedMsg struct {
+	ids   []string
+	views []parallelView
+}
+
+// loadParallelCmd opens the selected parallel translations in the background.
+// Every one of them is a whole corpus and index: opening three of them before
+// the first frame took 339 ms of a 353 ms start on this machine, which was the
+// entire launch delay readers noticed.
+func (m *model) loadParallelCmd() tea.Cmd {
+	lib, ids := m.packLib, m.parallelIDs
+	if len(ids) == 0 {
+		return nil
+	}
+	have := make(map[string]parallelView, len(m.parallel))
+	for _, p := range m.parallel {
+		have[p.id] = p
+	}
+	return func() tea.Msg {
+		views := make([]parallelView, 0, len(ids))
+		for _, id := range ids {
+			if p, ok := have[id]; ok {
+				views = append(views, p)
+				continue
+			}
+			b, _, err := lib.Get(id)
+			if err != nil {
+				continue
+			}
+			views = append(views, parallelView{id: id, name: lib.Name(id), bible: b})
+		}
+		return parallelLoadedMsg{ids: ids, views: views}
+	}
+}
+
 func (m *model) translationLabel() string {
 	if m.translationID == library.KJVId || m.translationID == "" {
 		return "KJV"

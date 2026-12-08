@@ -3,6 +3,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -229,7 +230,6 @@ func newModel(b *corpus.Bible, ix *search.Index, st *store.Store) *model {
 		}
 	}
 	m.parallelIDs = cleanParallelIDs(s.Parallel, m.translationID)
-	m.loadParallel()
 	m.showVerseNumbers = s.VerseNumbers
 	m.showFootnotes = s.Footnotes
 	m.showStrongs = s.Strongs
@@ -244,12 +244,16 @@ func newModel(b *corpus.Bible, ix *search.Index, st *store.Store) *model {
 }
 
 func (m *model) Init() tea.Cmd {
-	// With Strong's already enabled the lexicon is parsed in the background so
-	// the first frame is drawn immediately; the summaries appear when it lands.
+	// Anything expensive starts after the first frame: the lexicon when Strong's
+	// is already on, and the parallel translations, which are whole corpora.
+	cmds := []tea.Cmd{textinput.Blink}
 	if m.showStrongs && m.strongsDict == nil {
-		return tea.Batch(textinput.Blink, loadStrongs())
+		cmds = append(cmds, loadStrongs())
 	}
-	return textinput.Blink
+	if cmd := m.loadParallelCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -277,6 +281,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case strongsReadyMsg:
 		if msg.err == nil {
 			m.strongsDict = msg.dict
+		}
+		return m, nil
+	case parallelLoadedMsg:
+		if slices.Equal(m.parallelIDs, msg.ids) {
+			m.parallel = msg.views
 		}
 		return m, nil
 	case transRebuildMsg:
