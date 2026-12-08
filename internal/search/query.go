@@ -3,6 +3,7 @@ package search
 import (
 	"cmp"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 	"unicode"
@@ -253,6 +254,8 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 			for v, s := range best {
 				hits = append(hits, weighted{verse: v, weight: s})
 			}
+			// The map walk above is unordered; ranking relies on verse order.
+			sortByVerse(hits)
 		} else {
 			hits = ix.union(lists, opts)
 			res.Relaxed = len(hits) > 0
@@ -281,11 +284,7 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 	hits = kept
 
 	res.Total = len(hits)
-	all := make([]Hit, len(hits))
-	for i, h := range hits {
-		all[i] = Hit{Verse: int(h.verse), Score: h.weight}
-	}
-	slices.SortFunc(all, compareHits)
+	all := rankHits(hits)
 	res.AllHits = all
 	if len(all) > opts.Limit {
 		all = all[:opts.Limit]
@@ -308,22 +307,81 @@ const (
 	bm25B  = 0.75
 )
 
-// compareHits orders hits by descending score, then ascending verse, so ties
-// are presented in canonical order. The comparisons are written out rather
-// than routed through cmp.Compare because this runs O(n log n) times for every
-// keystroke and the generic call is not inlined.
-func compareHits(a, b Hit) int {
-	switch {
-	case a.Score > b.Score:
-		return -1
-	case a.Score < b.Score:
-		return 1
-	case a.Verse < b.Verse:
-		return -1
-	case a.Verse > b.Verse:
-		return 1
+const rankHashMul = 0x9E3779B97F4A7C15
+
+// rankHits orders hits by descending score, ties by ascending verse. hits must
+// already be in ascending verse order, which every producer here guarantees.
+//
+// A comparator sort dominated the cost of a common-word query: pdqsort over
+// 24k hits was ~3.3 ms of a ~7.5 ms keystroke. Scores are highly repetitive (a
+// 24k-hit query holds only a few hundred distinct values), so ranking by
+// counting is far cheaper than comparing: number the distinct scores, order
+// just those keys, then scatter every hit into its run. Scores stay exact, and
+// because the scatter walks the input in verse order, each run stays ascending
+// so equal scores keep the canonical verse order.
+func rankHits(hits []weighted) []Hit {
+	out := make([]Hit, len(hits))
+	if len(hits) == 0 {
+		return out
 	}
-	return 0
+
+	// Open addressing keeps the distinct-score lookup out of the map runtime,
+	// which costs more than the rest of the ranking together. A real key is
+	// never zero: it is the complement of a non-negative float's bits.
+	size := 8
+	for size < 2*len(hits) {
+		size <<= 1
+	}
+	mask := uint64(size - 1)
+	shift := uint(64 - bits.Len(uint(size)) + 1)
+	table := make([]uint64, size)
+	slotOf := make([]int32, size)
+	slots := make([]int32, len(hits))
+	distinct := make([]uint64, 0, 64)
+	for i := range hits {
+		key := ^math.Float64bits(hits[i].weight)
+		pos := (key * rankHashMul) >> shift
+		for table[pos] != key {
+			if table[pos] == 0 {
+				table[pos] = key
+				slotOf[pos] = int32(len(distinct))
+				distinct = append(distinct, key)
+				break
+			}
+			pos = (pos + 1) & mask
+		}
+		slots[i] = slotOf[pos]
+	}
+
+	// Ascending key order is descending score, because a positive float's bits
+	// invert monotonically.
+	rank := make([]int32, len(distinct))
+	order := make([]int32, len(distinct))
+	for i := range order {
+		order[i] = int32(i)
+	}
+	slices.SortFunc(order, func(a, b int32) int {
+		return cmp.Compare(distinct[a], distinct[b])
+	})
+	for r, s := range order {
+		rank[s] = int32(r)
+	}
+
+	// Counting sort: run offsets first, then place each hit in verse order so
+	// the runs end up ascending.
+	next := make([]int32, len(distinct)+1)
+	for _, s := range slots {
+		next[rank[s]+1]++
+	}
+	for i := 1; i < len(next); i++ {
+		next[i] += next[i-1]
+	}
+	for i := range hits {
+		r := rank[slots[i]]
+		out[next[r]] = Hit{Verse: int(hits[i].verse), Score: hits[i].weight}
+		next[r]++
+	}
+	return out
 }
 
 // idf is fixed for a term, so it is computed once per token rather than once
@@ -377,8 +435,13 @@ func (ix *Index) postingList(token string, prefix bool) []weighted {
 	for v, w := range merged {
 		out = append(out, weighted{verse: v, weight: w})
 	}
-	slices.SortFunc(out, func(a, b weighted) int { return cmp.Compare(a.verse, b.verse) })
+	sortByVerse(out)
 	return out
+}
+
+// sortByVerse orders postings by verse, the order every caller here expects.
+func sortByVerse(list []weighted) {
+	slices.SortFunc(list, func(a, b weighted) int { return cmp.Compare(a.verse, b.verse) })
 }
 
 func (ix *Index) allowed(v uint32, opts Options) bool {

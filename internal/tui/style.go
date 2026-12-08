@@ -1,6 +1,11 @@
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+)
 
 var (
 	colAccent = lipgloss.AdaptiveColor{Light: "#0f766e", Dark: "#5eead4"}
@@ -65,6 +70,94 @@ var (
 		lipgloss.NewStyle().Foreground(colHeat4).Bold(true),
 	}
 )
+
+// styled is a lipgloss style precompiled into the escape sequences it wraps
+// text with. lipgloss.Style.Render re-derives those sequences on every call —
+// re-checking the colour profile, borders, and padding, and measuring the text
+// in grapheme clusters — which made it 45% of a search-screen keystroke across
+// the hundred-odd segments one screen renders. For a style whose decoration
+// does not depend on the text, Render always returns prefix+text+suffix, so the
+// sequences are extracted once and concatenated directly.
+//
+// compileStyle verifies that on several probe strings and falls back to
+// rendering through lipgloss when they disagree, so a style with width- or
+// content-dependent decoration stays correct. The terminal profile is compared
+// on every render as well: tests and callers may switch it after init.
+type styled struct {
+	style   lipgloss.Style
+	prefix  string
+	suffix  string
+	profile termenv.Profile
+	dark    bool
+	exact   bool
+}
+
+var styleProbes = [...]string{"a", "verse text", "  ünïcode, spaced  "}
+
+func compileStyle(s lipgloss.Style) styled {
+	st := styled{style: s, profile: lipgloss.ColorProfile(), dark: lipgloss.HasDarkBackground()}
+	for i, probe := range styleProbes {
+		out := s.Render(probe)
+		at := strings.Index(out, probe)
+		if at < 0 {
+			return styled{style: s}
+		}
+		prefix, suffix := out[:at], out[at+len(probe):]
+		if i > 0 && (prefix != st.prefix || suffix != st.suffix) {
+			return styled{style: s}
+		}
+		st.prefix, st.suffix = prefix, suffix
+	}
+	st.exact = true
+	return st
+}
+
+// render styles text exactly as the lipgloss style would.
+func (s styled) render(text string) string {
+	if !s.exact || text == "" || strings.IndexByte(text, '\n') >= 0 ||
+		lipgloss.ColorProfile() != s.profile || lipgloss.HasDarkBackground() != s.dark {
+		return s.style.Render(text)
+	}
+	return s.prefix + text + s.suffix
+}
+
+var (
+	styledText     = compileStyle(textStyle)
+	styledHit      = compileStyle(hitStyle)
+	styledMuted    = compileStyle(mutedStyle)
+	styledSection  = compileStyle(sectionStyle)
+	styledLabel    = compileStyle(labelStyle)
+	styledSel      = compileStyle(selStyle)
+	styledNote     = compileStyle(noteStyle)
+	styledHead     = compileStyle(sectionHead)
+	styledUserNote = compileStyle(userNoteStyle)
+	styledCursor   = compileStyle(cursorMarker)
+)
+
+// styledHeat holds the heatmap glyph styles, so a heatmap bar costs one
+// concatenation per cell instead of one lipgloss render per cell.
+var styledHeat = buildStyledHeat()
+
+func buildStyledHeat() []styled {
+	out := make([]styled, len(heatGlyphs))
+	for i := range heatGlyphs {
+		out[i] = compileStyle(heatStyles[min(i, len(heatStyles)-1)])
+	}
+	return out
+}
+
+// heatCell renders one heatmap glyph at level. Cells outside the search scope
+// are dimmed but keep their shape so the distribution stays visible.
+func heatCell(level int, dim bool) string {
+	level = min(max(level, 0), len(heatGlyphs)-1)
+	if dim {
+		return styledMuted.render(heatGlyphs[level])
+	}
+	return styledHeat[level].render(heatGlyphs[level])
+}
+
+// cursorGlyph is the rendered selection marker.
+func cursorGlyph() string { return styledCursor.render("▌ ") }
 
 // heatLevel maps a normalised score to one of the five heatmap glyph levels.
 func heatLevel(score float64) int {

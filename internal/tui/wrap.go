@@ -83,6 +83,11 @@ func truncateANSI(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
+	// Every cell needs at least one byte, so a string no longer than width in
+	// bytes already fits. This skips the grapheme walk for the common case.
+	if len(s) <= width {
+		return s
+	}
 	return ansi.Truncate(s, width, "")
 }
 
@@ -348,7 +353,7 @@ func highlightWords(text string, q search.Query) string {
 		}
 	}
 	if !any {
-		return textStyle.Render(text)
+		return styledText.render(text)
 	}
 
 	var out strings.Builder
@@ -359,9 +364,9 @@ func highlightWords(text string, q search.Query) string {
 			return
 		}
 		if inMatch {
-			out.WriteString(hitStyle.Render(text[start:end]))
+			out.WriteString(styledHit.render(text[start:end]))
 		} else {
-			out.WriteString(textStyle.Render(text[start:end]))
+			out.WriteString(styledText.render(text[start:end]))
 		}
 		start = end
 	}
@@ -399,9 +404,13 @@ func makeSnippet(text string, q search.Query, width int) string {
 	}
 	s := text[start:]
 	prefix := ""
+	avail := width
 	if start > 0 {
 		prefix = "…"
+		avail--
 	}
-	s = runewidth.Truncate(s, width-runewidth.StringWidth(prefix), "…")
-	return prefix + s
+	if len(s) <= avail {
+		return prefix + s
+	}
+	return prefix + runewidth.Truncate(s, avail, "…")
 }

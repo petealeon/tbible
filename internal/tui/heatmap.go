@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/petealeon/tbible/v2/internal/corpus"
 	"github.com/petealeon/tbible/v2/internal/heatmap"
 	"github.com/petealeon/tbible/v2/internal/ref"
 	"github.com/petealeon/tbible/v2/internal/search"
@@ -37,6 +38,11 @@ type heatmapModel struct {
 
 	cacheKey   heatmapCacheKey
 	cacheValid bool
+
+	// builder keeps the corpus-shaped report skeleton, which is the same for
+	// every result set, so a new search only pays for its own hits.
+	builder      *heatmap.Builder
+	builderBible *corpus.Bible
 }
 
 func heatGlyph(level int) string {
@@ -119,7 +125,11 @@ func (m *model) syncHeatmap() {
 	if h.cacheValid && h.cacheKey == key && h.report != nil {
 		return
 	}
-	h.report = heatmap.Build(m.bible, hits, heatmap.Options{
+	if h.builder == nil || h.builderBible != m.bible {
+		h.builder = heatmap.NewBuilder(m.bible)
+		h.builderBible = m.bible
+	}
+	h.report = h.builder.Build(hits, heatmap.Options{
 		Mode:   h.mode,
 		Scope:  m.scope,
 		BookID: m.scopeBook,
@@ -369,23 +379,22 @@ func (m *model) renderHeatmapBookRow(b heatmap.Book, width int, selected bool) s
 	labelW := min(12, max(5, width/9))
 	label = padTo(truncateANSI(label, labelW), labelW)
 	if selected {
-		marker = cursorMarker.Render("▌ ")
-		label = selStyle.Render(label)
+		marker = cursorGlyph()
+		label = styledSel.render(label)
 	} else if !b.InScope {
-		label = mutedStyle.Render(label)
+		label = styledMuted.render(label)
 	} else {
-		label = labelStyle.Render(label)
+		label = styledLabel.render(label)
 	}
 
 	barW := max(6, min(60, width-labelW-26))
 	var bar strings.Builder
 	for _, score := range heatmap.Bucket(b.Chapters, barW) {
-		level := heatLevel(score)
-		bar.WriteString(heatStyle(level, !b.InScope).Render(heatGlyph(level)))
+		bar.WriteString(heatCell(heatLevel(score), !b.InScope))
 	}
 	nums := fmt.Sprintf("%4d %5.1f%%", b.Matches, 100*b.Density)
 	if !b.InScope {
-		nums = mutedStyle.Render(nums)
+		nums = styledMuted.render(nums)
 	}
 	return marker + label + " " + bar.String() + " " + nums
 }
@@ -393,7 +402,7 @@ func (m *model) renderHeatmapBookRow(b heatmap.Book, width int, selected bool) s
 func (m *model) renderHeatmapChapterRow(ch heatmap.Chapter, width int, selected bool) string {
 	marker := "  "
 	if selected {
-		marker = cursorMarker.Render("▌ ")
+		marker = cursorGlyph()
 	}
 	num := padLeft(fmt.Sprintf("%d", ch.Number), 3)
 	if selected {
@@ -408,9 +417,9 @@ func (m *model) renderHeatmapChapterRow(ch heatmap.Chapter, width int, selected 
 	var bar strings.Builder
 	for i := 0; i < barW; i++ {
 		if i < filled {
-			bar.WriteString(heatStyles[level].Render(heatGlyph(level)))
+			bar.WriteString(heatCell(level, false))
 		} else {
-			bar.WriteString(heatStyle(0, false).Render(heatGlyph(0)))
+			bar.WriteString(heatCell(0, false))
 		}
 	}
 	top := ""

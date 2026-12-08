@@ -53,14 +53,41 @@ func Index() (*search.Index, error) {
 	return index, indexErr
 }
 
+// Open returns both embedded artefacts without checking that the index matches
+// the corpus. The two decodes are independent, so they run concurrently: the
+// corpus takes roughly twice as long as the index, and doing them in sequence
+// made the slower of the two idle the core.
+func Open() (*corpus.Bible, *search.Index, error) {
+	var (
+		b    *corpus.Bible
+		ix   *search.Index
+		berr error
+		ierr error
+		wg   sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		b, berr = Bible()
+	}()
+	go func() {
+		defer wg.Done()
+		ix, ierr = Index()
+	}()
+	wg.Wait()
+	if berr != nil {
+		return nil, nil, berr
+	}
+	if ierr != nil {
+		return nil, nil, ierr
+	}
+	return b, ix, nil
+}
+
 // Load returns both embedded artefacts after checking that the index matches
 // the corpus. Callers that need both should prefer it to separate calls.
 func Load() (*corpus.Bible, *search.Index, error) {
-	b, err := Bible()
-	if err != nil {
-		return nil, nil, err
-	}
-	ix, err := Index()
+	b, ix, err := Open()
 	if err != nil {
 		return nil, nil, err
 	}

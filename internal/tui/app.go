@@ -156,11 +156,7 @@ func New(opts ...Option) error {
 	for _, apply := range opts {
 		apply(&o)
 	}
-	b, err := embedded.Bible()
-	if err != nil {
-		return err
-	}
-	ix, err := embedded.Index()
+	b, ix, err := embedded.Open()
 	if err != nil {
 		return err
 	}

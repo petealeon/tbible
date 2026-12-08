@@ -693,21 +693,21 @@ func (m *model) rowLabelWidth(width int) int {
 func (m *model) renderRow(r row, width int, selected bool) string {
 	marker := "  "
 	if selected {
-		marker = cursorMarker.Render("▌ ")
+		marker = cursorGlyph()
 	}
 	labelW := m.rowLabelWidth(width)
 	label := runewidthTruncate(r.label, labelW)
 	label = padTo(label, labelW)
 	if selected {
-		label = selStyle.Render(label)
+		label = styledSel.render(label)
 	} else {
-		label = labelStyle.Render(label)
+		label = styledLabel.render(label)
 	}
 	avail := max(8, width-labelW-3)
 	var body string
 	switch r.kind {
 	case rowCommand, rowSaved:
-		body = mutedStyle.Render(runewidthTruncate(r.text, avail))
+		body = styledMuted.render(runewidthTruncate(r.text, avail))
 	default:
 		snip := makeSnippet(r.text, m.matchQuery, avail)
 		body = highlightWords(snip, m.matchQuery)
@@ -756,8 +756,8 @@ func (m *model) resultWindow(width, start, end int) []string {
 			at++
 		}
 		if visible() {
-			title := sectionStyle.Render(strings.ToUpper(sec.title))
-			count := mutedStyle.Render(fmt.Sprintf("  %d", sec.end-sec.start))
+			title := styledSection.render(strings.ToUpper(sec.title))
+			count := styledMuted.render(fmt.Sprintf("  %d", sec.end-sec.start))
 			lines = append(lines, title+count)
 		}
 		at++
@@ -798,14 +798,14 @@ func (m *model) previewLines(width, height int) []string {
 		label = rr.Label(m.bible)
 		rangeVerses = len(verses)
 	}
-	lines = append(lines, sectionStyle.Render("PREVIEW"), "", labelStyle.Render(label), "")
+	lines = append(lines, styledSection.render("PREVIEW"), "", styledLabel.render(label), "")
 	for _, h := range v.Headings() {
-		style := sectionHead
+		style := styledHead
 		if h.Kind == "title" {
-			style = noteStyle
+			style = styledNote
 		}
 		for _, rg := range wrapRanges(h.Text, width) {
-			lines = append(lines, style.Render(h.Text[rg.Start:rg.End]))
+			lines = append(lines, style.render(h.Text[rg.Start:rg.End]))
 		}
 	}
 	strongs := v.Strongs()
@@ -830,7 +830,7 @@ func (m *model) previewLines(width, height int) []string {
 		lines = append(lines, "")
 		for _, n := range v.Notes() {
 			for _, rg := range wrapRanges("↳ "+n.Text, width) {
-				lines = append(lines, noteStyle.Render(("↳ " + n.Text)[rg.Start:rg.End]))
+				lines = append(lines, styledNote.render(("↳ " + n.Text)[rg.Start:rg.End]))
 			}
 		}
 	}
@@ -850,7 +850,7 @@ func (m *model) previewLines(width, height int) []string {
 			} else {
 				text = "              " + text
 			}
-			lines = append(lines, userNoteStyle.Render(text))
+			lines = append(lines, styledUserNote.render(text))
 		}
 	}
 	if len(lines) > height {

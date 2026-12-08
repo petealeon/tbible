@@ -67,60 +67,112 @@ type Report struct {
 	MaxMatches int
 }
 
-// Build aggregates every hit in hits across b. Hits outside the corpus are
-// ignored, and books are returned in canonical order even when they have no
-// matches.
-func Build(b *corpus.Bible, hits []search.Hit, opts Options) *Report {
-	r := &Report{Mode: opts.Mode}
+// noVerse marks a verse index that no book/chapter covers.
+const noVerse = ^uint64(0)
+
+// Builder caches the corpus-shaped skeleton of a report: the book list, the
+// chapter lists, and a verse→(book, chapter, verse number) index. Aggregating a
+// result set then costs one pass over the hits instead of re-walking every
+// chapter in the canon and rebuilding the book lookup for each search, which
+// was a fixed ~0.08 ms plus a map lookup per hit.
+//
+// A Builder is not safe for concurrent use, and the reports it returns are
+// independent: each owns its own books and chapters.
+type Builder struct {
+	books    []Book
+	chapters [][]Chapter
+	count    int
+	loc      []uint64
+}
+
+// NewBuilder prepares the skeleton for b. A nil corpus yields a builder whose
+// reports are empty.
+func NewBuilder(b *corpus.Bible) *Builder {
+	bl := &Builder{}
 	if b == nil {
+		return bl
+	}
+
+	bl.books = make([]Book, len(b.Books))
+	bl.chapters = make([][]Chapter, len(b.Books))
+	bookAt := make(map[uint16]int, len(b.Books))
+	for i := range b.Books {
+		bk := &b.Books[i]
+		bookAt[bk.ID] = i
+		bl.books[i] = Book{ID: bk.ID, Name: bk.Name, Abbrev: bk.Abbrev, Testament: bk.Testament}
+		if n := int(bk.ChapterCount); n > 0 {
+			chapters := make([]Chapter, n)
+			for ch := range chapters {
+				verses := 0
+				if c := b.ChapterAt(bk.ID, uint16(ch+1)); c != nil {
+					verses = int(c.VerseCount)
+				}
+				chapters[ch] = Chapter{Number: uint16(ch + 1), Verses: verses}
+			}
+			bl.chapters[i] = chapters
+			bl.books[i].Verses = sumVerses(chapters)
+			bl.count += n
+		}
+	}
+
+	bl.loc = make([]uint64, len(b.Verses))
+	for i := range bl.loc {
+		bl.loc[i] = noVerse
+	}
+	for i := range b.Verses {
+		v := &b.Verses[i]
+		bi, ok := bookAt[v.BookID]
+		if !ok || v.Chapter == 0 {
+			continue
+		}
+		ci := int(v.Chapter) - 1
+		if ci >= len(bl.chapters[bi]) {
+			continue
+		}
+		bl.loc[i] = uint64(bi)<<32 | uint64(ci)<<16 | uint64(v.Number)
+	}
+	return bl
+}
+
+// Build aggregates hits into a fresh report. Books are returned in canonical
+// order even when they have no matches, and hits outside the corpus are
+// ignored.
+func (bl *Builder) Build(hits []search.Hit, opts Options) *Report {
+	r := &Report{Mode: opts.Mode}
+	if bl == nil || len(bl.books) == 0 {
 		return r
 	}
 
-	r.Books = make([]Book, 0, len(b.Books))
-	bookIndex := make(map[uint16]int, len(b.Books))
-	for i := range b.Books {
-		bk := &b.Books[i]
-		bookIndex[bk.ID] = len(r.Books)
-		book := Book{
-			ID:        bk.ID,
-			Name:      bk.Name,
-			Abbrev:    bk.Abbrev,
-			Testament: bk.Testament,
-			InScope:   inScope(bk, opts),
-		}
-		for ch := 1; ch <= int(bk.ChapterCount); ch++ {
-			c := b.ChapterAt(bk.ID, uint16(ch))
-			verses := 0
-			if c != nil {
-				verses = int(c.VerseCount)
-			}
-			book.Chapters = append(book.Chapters, Chapter{Number: uint16(ch), Verses: verses})
-		}
-		book.Verses = sumVerses(book.Chapters)
-		book.Density = density(book.Matches, book.Verses)
-		r.Books = append(r.Books, book)
+	// One chapter allocation for the whole report; each book gets a slice of it.
+	flat := make([]Chapter, bl.count)
+	r.Books = make([]Book, len(bl.books))
+	at := 0
+	for i := range bl.books {
+		book := bl.books[i]
+		chapters := flat[at : at+len(bl.chapters[i]) : at+len(bl.chapters[i])]
+		copy(chapters, bl.chapters[i])
+		at += len(chapters)
+		book.Chapters = chapters
+		book.InScope = inScope(book.Testament, book.ID, opts)
+		r.Books[i] = book
 	}
 
 	for _, h := range hits {
-		if h.Verse < 0 || h.Verse >= len(b.Verses) {
+		if h.Verse < 0 || h.Verse >= len(bl.loc) {
 			continue
 		}
-		v := &b.Verses[h.Verse]
-		bi, ok := bookIndex[v.BookID]
-		if !ok {
+		loc := bl.loc[h.Verse]
+		if loc == noVerse {
 			continue
 		}
-		book := &r.Books[bi]
-		ci := int(v.Chapter) - 1
-		if ci < 0 || ci >= len(book.Chapters) {
-			continue
-		}
+		book := &r.Books[loc>>32]
+		ch := &book.Chapters[(loc>>16)&0xffff]
+		number := uint16(loc & 0xffff)
 		book.Matches++
-		ch := &book.Chapters[ci]
 		ch.Matches++
-		if h.Score > ch.TopScore || (h.Score == ch.TopScore && (ch.TopVerse == 0 || v.Number < ch.TopVerse)) {
+		if h.Score > ch.TopScore || (h.Score == ch.TopScore && (ch.TopVerse == 0 || number < ch.TopVerse)) {
 			ch.TopScore = h.Score
-			ch.TopVerse = v.Number
+			ch.TopVerse = number
 		}
 		r.Total++
 	}
@@ -170,6 +222,13 @@ func Build(b *corpus.Bible, hits []search.Hit, opts Options) *Report {
 	return r
 }
 
+// Build aggregates every hit in hits across b. It is the one-shot form of
+// Builder; callers that rebuild reports for the same corpus should keep a
+// Builder instead of rebuilding the skeleton every time.
+func Build(b *corpus.Bible, hits []search.Hit, opts Options) *Report {
+	return NewBuilder(b).Build(hits, opts)
+}
+
 // Bucket resamples chapter scores into cells buckets for fixed-width
 // sparklines. Wide buckets keep their strongest chapter; when there are more
 // cells than chapters, each chapter is repeated so short books do not appear
@@ -196,14 +255,14 @@ func Bucket(chapters []Chapter, cells int) []float64 {
 	return out
 }
 
-func inScope(bk *corpus.Book, opts Options) bool {
+func inScope(testament uint8, id uint16, opts Options) bool {
 	switch opts.Scope {
 	case search.ScopeOT:
-		return bk.Testament == 0
+		return testament == 0
 	case search.ScopeNT:
-		return bk.Testament == 1
+		return testament == 1
 	case search.ScopeBook:
-		return bk.ID == opts.BookID
+		return id == opts.BookID
 	default:
 		return true
 	}

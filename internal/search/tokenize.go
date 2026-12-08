@@ -31,22 +31,58 @@ func Tokenize(s string) []string {
 }
 
 // TokenizeSpans is Tokenize with source byte ranges preserved.
+//
+// A token whose folded form is the source text itself points straight into s
+// instead of being copied, and ASCII is folded without the rune-to-string
+// conversion the general path needs. Both matter: highlighting and snippet
+// scanning tokenise every visible verse on every keystroke.
 func TokenizeSpans(s string) []TokenSpan {
 	out := make([]TokenSpan, 0, 16)
 	var b strings.Builder
 	start := -1
+	building := false // b holds the token; the source bytes no longer match
 	flush := func(end int) {
-		if b.Len() == 0 {
-			start = -1
+		if start < 0 {
 			return
 		}
-		out = append(out, TokenSpan{Text: b.String(), Start: start, End: end})
+		text := s[start:end]
+		if building {
+			text = b.String()
+		}
+		out = append(out, TokenSpan{Text: text, Start: start, End: end})
 		b.Reset()
+		building = false
 		start = -1
 	}
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		next := i + size
+		if r < utf8.RuneSelf {
+			c := r
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+				flush(i)
+				i = next
+				continue
+			}
+			if start < 0 {
+				start = i
+			}
+			switch {
+			case building:
+				b.WriteByte(byte(c))
+			case c != r:
+				// First fold in this token: seed the builder with the bytes
+				// already accepted, then the folded form.
+				b.WriteString(s[start:i])
+				b.WriteByte(byte(c))
+				building = true
+			}
+			i = next
+			continue
+		}
 		if r == utf8.RuneError && size == 1 {
 			flush(i)
 			i = next
@@ -60,6 +96,14 @@ func TokenizeSpans(s string) []TokenSpan {
 		}
 		if start < 0 {
 			start = i
+		}
+		if !building && folded == s[i:next] {
+			i = next
+			continue
+		}
+		if !building {
+			b.WriteString(s[start:i])
+			building = true
 		}
 		b.WriteString(folded)
 		i = next
