@@ -94,6 +94,19 @@ type styled struct {
 
 var styleProbes = [...]string{"a", "verse text", "  ünïcode, spaced  "}
 
+// styleEpoch identifies the colour profile that rendered text's escape
+// sequences were built for. Anything cached as rendered output must be
+// discarded when the epoch changes: the theme follows the desktop live, and
+// tests switch the profile after init.
+type styleEpoch struct {
+	profile termenv.Profile
+	dark    bool
+}
+
+func currentStyleEpoch() styleEpoch {
+	return styleEpoch{profile: lipgloss.ColorProfile(), dark: lipgloss.HasDarkBackground()}
+}
+
 func compileStyle(s lipgloss.Style) styled {
 	st := styled{style: s, profile: lipgloss.ColorProfile(), dark: lipgloss.HasDarkBackground()}
 	for i, probe := range styleProbes {
@@ -154,6 +167,20 @@ func heatCell(level int, dim bool) string {
 		return styledMuted.render(heatGlyphs[level])
 	}
 	return styledHeat[level].render(heatGlyphs[level])
+}
+
+// fillHeatGlyphs renders every heatmap level into dst. A heatmap row asks for
+// one glyph per cell, and checking the colour profile for each of the sixty
+// cells in a row cost more than rendering the whole row did, so the row renders
+// its five possible cells once and indexes them.
+func fillHeatGlyphs(dst *[len(heatGlyphs)]string, dim bool) {
+	for i := range dst {
+		if dim {
+			dst[i] = styledMuted.render(heatGlyphs[i])
+			continue
+		}
+		dst[i] = styledHeat[i].render(heatGlyphs[i])
+	}
 }
 
 // cursorGlyph is the rendered selection marker.

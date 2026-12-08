@@ -440,8 +440,8 @@ func TestHeatmapViewAndNavigation(t *testing.T) {
 	m := testModel(t)
 	m.input.SetValue("shepherd")
 	m.rebuild()
-	if len(m.lastResult.AllHits) == 0 {
-		t.Fatal("search returned no all hits")
+	if len(m.lastResult.AllMatches) == 0 {
+		t.Fatal("search returned no all matches")
 	}
 
 	m.resultsFocused = true

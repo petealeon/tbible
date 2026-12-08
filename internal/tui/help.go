@@ -144,8 +144,28 @@ var helpGroups = []helpGroup{
 	},
 }
 
+// helpCache memoises the help document, which depends only on the width and
+// the colour profile. Scrolling re-renders it every key otherwise.
+type helpCache struct {
+	valid bool
+	width int
+	epoch styleEpoch
+	lines []string
+}
+
 func (m *model) helpLines() []string {
 	width := max(30, min(96, m.width-4))
+	epoch := currentStyleEpoch()
+	c := &m.helpCache
+	if c.valid && c.width == width && c.epoch == epoch {
+		return c.lines[:len(c.lines):len(c.lines)]
+	}
+	lines := m.buildHelpLines(width)
+	*c = helpCache{valid: true, width: width, epoch: epoch, lines: lines}
+	return lines[:len(lines):len(lines)]
+}
+
+func (m *model) buildHelpLines(width int) []string {
 	var lines []string
 	for gi, g := range helpGroups {
 		if gi > 0 {

@@ -24,6 +24,10 @@ type Options struct {
 	Scope  Scope
 	BookID uint16
 	Limit  int
+	// HitsOnly skips Result.AllMatches for callers that only display the top
+	// hits. Total is still exact; the heatmap asks for the complete set when it
+	// is actually shown.
+	HitsOnly bool
 }
 
 // Query is a parsed search expression.
@@ -190,12 +194,15 @@ type Hit struct {
 type Result struct {
 	// Hits is the ranked, limited result list intended for display.
 	Hits []Hit
-	// AllHits contains every ranked match, including any beyond Hits. It lets
-	// callers aggregate the complete result set without rerunning the search.
-	AllHits []Hit
-	Total   int
-	Relaxed bool
-	Query   Query
+	// AllMatches contains every match, including those beyond Hits, in
+	// ascending verse order. The scores are exact, but the list is deliberately
+	// not ranked: aggregating it (the heatmap) does not need the order, and
+	// ranking tens of thousands of rows to display fifty was the most expensive
+	// thing a common-word query did.
+	AllMatches []Hit
+	Total      int
+	Relaxed    bool
+	Query      Query
 	// Words lists folded tokens that should be highlighted.
 	Words []string
 }
@@ -284,12 +291,10 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 	hits = kept
 
 	res.Total = len(hits)
-	all := rankHits(hits)
-	res.AllHits = all
-	if len(all) > opts.Limit {
-		all = all[:opts.Limit]
+	if !opts.HitsOnly {
+		res.AllMatches = allMatches(hits)
 	}
-	res.Hits = all
+	res.Hits = topHits(hits, opts.Limit)
 	res.Words = terms
 	for i := range res.Words {
 		res.Words[i] = strings.TrimSuffix(res.Words[i], "*")
@@ -306,6 +311,83 @@ const (
 	bm25K1 = 1.2
 	bm25B  = 0.75
 )
+
+// allMatches copies the verse-ordered hits for callers that aggregate over the
+// whole result set.
+func allMatches(hits []weighted) []Hit {
+	out := make([]Hit, len(hits))
+	for i := range hits {
+		out[i] = Hit{Verse: int(hits[i].verse), Score: hits[i].weight}
+	}
+	return out
+}
+
+// better reports whether a belongs before b in the ranked list.
+func better(a, b weighted) bool {
+	if a.weight != b.weight {
+		return a.weight > b.weight
+	}
+	return a.verse < b.verse
+}
+
+// topHits returns the limit best hits in display order. Short result lists are
+// ranked outright; longer ones keep their best limit in a worst-first heap, so a
+// query matching 24k verses pays for 24k comparisons plus a sort of fifty rows
+// instead of numbering and scattering every match.
+func topHits(hits []weighted, limit int) []Hit {
+	if limit <= 0 || len(hits) == 0 {
+		return nil
+	}
+	if len(hits) <= limit {
+		return rankHits(hits)
+	}
+
+	kept := make([]weighted, limit)
+	copy(kept, hits[:limit])
+	for i := limit/2 - 1; i >= 0; i-- {
+		siftWorstDown(kept, i)
+	}
+	for _, h := range hits[limit:] {
+		if better(h, kept[0]) {
+			kept[0] = h
+			siftWorstDown(kept, 0)
+		}
+	}
+	slices.SortFunc(kept, func(a, b weighted) int {
+		switch {
+		case a.weight > b.weight:
+			return -1
+		case a.weight < b.weight:
+			return 1
+		}
+		return cmp.Compare(a.verse, b.verse)
+	})
+	out := make([]Hit, len(kept))
+	for i := range kept {
+		out[i] = Hit{Verse: int(kept[i].verse), Score: kept[i].weight}
+	}
+	return out
+}
+
+// siftWorstDown restores the worst-first heap order below i. Children are
+// sifted whenever the node is better than them, so the root always holds the
+// weakest hit kept so far.
+func siftWorstDown(h []weighted, i int) {
+	for {
+		worst := i
+		if l := 2*i + 1; l < len(h) && better(h[worst], h[l]) {
+			worst = l
+		}
+		if r := 2*i + 2; r < len(h) && better(h[worst], h[r]) {
+			worst = r
+		}
+		if worst == i {
+			return
+		}
+		h[i], h[worst] = h[worst], h[i]
+		i = worst
+	}
+}
 
 const rankHashMul = 0x9E3779B97F4A7C15
 
@@ -466,6 +548,12 @@ func (ix *Index) allowed(v uint32, opts Options) bool {
 func (ix *Index) intersect(lists [][]weighted, opts Options) []weighted {
 	if len(lists) == 0 {
 		return nil
+	}
+	if len(lists) == 1 && opts.Scope == ScopeAll {
+		// The single list is freshly built by postingList and already
+		// ascending, and the default scope admits every verse, so filtering
+		// it into a copy only to read it once is wasted work.
+		return lists[0]
 	}
 	// Start from the shortest list: every candidate must appear in it.
 	shortest := 0

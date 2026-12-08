@@ -29,8 +29,20 @@ const (
 	rowCommand
 )
 
+// rowBody caches a row's rendered snippet. Rows are rebuilt with every query,
+// so the snippet width and the style epoch are the only things that can
+// invalidate it; moving the cursor and every cursor-blink redraw still read the
+// same row and reuse it instead of tokenising the verse again.
+type rowBody struct {
+	ready bool
+	avail int
+	epoch styleEpoch
+	text  string
+}
+
 type row struct {
 	kind      rowKind
+	body      rowBody
 	ref       ref.Reference
 	bookID    uint16
 	chapter   uint16
@@ -515,9 +527,10 @@ func (m *model) buildQuery(q string) {
 		parsed.Scope = m.scope
 		parsed.BookID = m.scopeBook
 		res := m.index.Search(parsed, func(i int) string { return m.bible.Verses[i].Text }, search.Options{
-			Scope:  m.scope,
-			BookID: m.scopeBook,
-			Limit:  50,
+			Scope:    m.scope,
+			BookID:   m.scopeBook,
+			Limit:    50,
+			HitsOnly: !m.wantAllMatches(),
 		})
 		m.lastResult = res
 		m.matchQuery = res.Query
@@ -691,7 +704,7 @@ func (m *model) rowLabelWidth(width int) int {
 	return min(24, max(11, width/4))
 }
 
-func (m *model) renderRow(r row, width int, selected bool) string {
+func (m *model) renderRow(r *row, width int, selected bool) string {
 	marker := "  "
 	if selected {
 		marker = cursorGlyph()
@@ -710,13 +723,19 @@ func (m *model) renderRow(r row, width int, selected bool) string {
 		label += strings.Repeat(" ", pad)
 	}
 	avail := max(8, width-labelW-3)
+	epoch := currentStyleEpoch()
 	var body string
-	switch r.kind {
-	case rowCommand, rowSaved:
-		body = styledMuted.render(runewidthTruncate(r.text, avail))
-	default:
-		snip := makeSnippet(r.text, m.matchQuery, avail)
-		body = highlightWords(snip, m.matchQuery)
+	if r.body.ready && r.body.avail == avail && r.body.epoch == epoch {
+		body = r.body.text
+	} else {
+		switch r.kind {
+		case rowCommand, rowSaved:
+			body = styledMuted.render(runewidthTruncate(r.text, avail))
+		default:
+			snip := makeSnippet(r.text, m.matchQuery, avail)
+			body = highlightWords(snip, m.matchQuery)
+		}
+		r.body = rowBody{ready: true, avail: avail, epoch: epoch, text: body}
 	}
 	return marker + label + " " + body
 }
@@ -769,7 +788,7 @@ func (m *model) resultWindow(width, start, end int) []string {
 		at++
 		for j := sec.start; j < sec.end; j++ {
 			if visible() {
-				lines = append(lines, m.renderRow(m.flat[j], width, j == m.sel))
+				lines = append(lines, m.renderRow(&m.flat[j], width, j == m.sel))
 			}
 			at++
 		}

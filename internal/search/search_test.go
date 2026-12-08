@@ -101,8 +101,8 @@ func TestSearchSynthetic(t *testing.T) {
 	if res.Total != 3 || len(res.Hits) != 3 || res.Relaxed {
 		t.Fatalf("alpha: total=%d hits=%d relaxed=%v", res.Total, len(res.Hits), res.Relaxed)
 	}
-	if len(res.AllHits) != res.Total {
-		t.Fatalf("alpha: all hits = %d, want %d", len(res.AllHits), res.Total)
+	if len(res.AllMatches) != res.Total {
+		t.Fatalf("alpha: all hits = %d, want %d", len(res.AllMatches), res.Total)
 	}
 
 	// No verse contains both words, so the leave-one-out fallback reports the
@@ -162,17 +162,27 @@ func TestSearchSynthetic(t *testing.T) {
 	}
 }
 
-func TestSearchKeepsAllHitsBeyondLimit(t *testing.T) {
+func TestSearchKeepsEveryMatchBeyondLimit(t *testing.T) {
 	ix, text := testIndex(t)
 	res := ix.Search(search.ParseQuery("alpha"), text, search.Options{Limit: 1})
 	if len(res.Hits) != 1 {
 		t.Fatalf("display hits = %d, want 1", len(res.Hits))
 	}
-	if len(res.AllHits) != res.Total || res.Total != 3 {
-		t.Fatalf("all hits = %d, total = %d, want 3", len(res.AllHits), res.Total)
+	if len(res.AllMatches) != res.Total || res.Total != 3 {
+		t.Fatalf("all matches = %d, total = %d, want 3", len(res.AllMatches), res.Total)
 	}
-	if res.AllHits[0] != res.Hits[0] {
-		t.Fatalf("top hit = %+v, all hits[0] = %+v", res.Hits[0], res.AllHits[0])
+	// The one displayed hit must be the best of every match, which is what the
+	// unranked list is still expected to prove.
+	for _, h := range res.AllMatches {
+		if h.Score > res.Hits[0].Score {
+			t.Fatalf("top hit = %+v, better match = %+v", res.Hits[0], h)
+		}
+	}
+	// The complete set stays in verse order, which aggregation relies on.
+	for i := 1; i < len(res.AllMatches); i++ {
+		if res.AllMatches[i-1].Verse >= res.AllMatches[i].Verse {
+			t.Fatalf("all matches out of verse order at %d: %+v", i, res.AllMatches)
+		}
 	}
 }
 
@@ -377,7 +387,7 @@ func FuzzIndexOpen(f *testing.F) {
 				t.Fatalf("hit %d outside %d verses", h.Verse, ix.Verses())
 			}
 		}
-		for _, h := range res.AllHits {
+		for _, h := range res.AllMatches {
 			if h.Verse < 0 || h.Verse >= ix.Verses() {
 				t.Fatalf("all hit %d outside %d verses", h.Verse, ix.Verses())
 			}

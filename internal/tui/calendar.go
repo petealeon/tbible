@@ -535,8 +535,8 @@ func calendarKindStyle(kind activity.Kind) lipgloss.Style {
 
 func (m *model) calendarLegendLine(width int) string {
 	parts := []string{mutedStyle.Render("low")}
-	for i, glyph := range heatGlyphs {
-		parts = append(parts, heatStyle(i, false).Render(glyph))
+	for i := range heatGlyphs {
+		parts = append(parts, heatCell(i, false))
 	}
 	parts = append(parts,
 		mutedStyle.Render("high"),

@@ -12,7 +12,7 @@ import (
 	"github.com/petealeon/tbible/v2/internal/search"
 )
 
-var heatGlyphs = []string{"·", "░", "▒", "▓", "█"}
+var heatGlyphs = [...]string{"·", "░", "▒", "▓", "█"}
 
 // heatmapCacheKey identifies the search result behind a cached report.
 type heatmapCacheKey struct {
@@ -67,7 +67,7 @@ func (m *model) closeHeatmap() tea.Cmd {
 // openHeatmap shows the full-screen heatmap. The report itself is shared with
 // the inline overview so it is built at most once per result set.
 func (m *model) openHeatmap() tea.Cmd {
-	hits := m.lastResult.AllHits
+	hits := m.lastResult.AllMatches
 	if len(hits) == 0 {
 		hits = m.lastResult.Hits
 	}
@@ -99,12 +99,45 @@ func (m *model) rebuildHeatmap() {
 	m.syncHeatmap()
 }
 
+// wantAllMatches reports whether anything on screen aggregates the complete
+// result set. Only the heatmap does, so every other search skips building it.
+func (m *model) wantAllMatches() bool {
+	return m.heat.open || (m.scr == screenSearch && m.stackedSearchLayout())
+}
+
+// ensureAllMatches reruns the search for the complete match set when the result
+// was built for display only. Showing the heatmap is the only path that needs
+// it, so it pays for this once rather than every keystroke doing so.
+func (m *model) ensureAllMatches() {
+	if m.lastResult.Total == 0 || len(m.lastResult.AllMatches) >= m.lastResult.Total {
+		return
+	}
+	res := m.index.Search(m.lastResult.Query, func(i int) string { return m.bible.Verses[i].Text }, search.Options{
+		Scope:  m.scope,
+		BookID: m.scopeBook,
+	})
+	m.lastResult.AllMatches = res.AllMatches
+}
+
+// inlineHeatCache memoises the compact heatmap pane: its report changes only
+// with the query, and the rest of the key is layout plus the highlighted book.
+type inlineHeatCache struct {
+	valid  bool
+	report *heatmap.Report
+	width  int
+	height int
+	book   int
+	epoch  styleEpoch
+	lines  []string
+}
+
 // syncHeatmap builds the report when the query, scope, metric, or result set
 // changed. View calls this for the inline overview; openHeatmap calls it for
 // the full-screen view. Both paths therefore share one cached report.
 func (m *model) syncHeatmap() {
+	m.ensureAllMatches()
 	h := &m.heat
-	hits := m.lastResult.AllHits
+	hits := m.lastResult.AllMatches
 	if len(hits) == 0 {
 		hits = m.lastResult.Hits
 	}
@@ -191,6 +224,18 @@ func (m *model) inlineHeatmapLines(width, height int) []string {
 	}
 
 	selected := m.inlineHeatmapBook()
+	c := &m.inlineHeat
+	epoch := currentStyleEpoch()
+	if c.valid && c.report == h.report && c.width == width && c.height == height &&
+		c.book == selected && c.epoch == epoch {
+		return c.lines[:len(c.lines):len(c.lines)]
+	}
+	lines := m.buildInlineHeatmapLines(h, width, height, selected)
+	*c = inlineHeatCache{valid: true, report: h.report, width: width, height: height, book: selected, epoch: epoch, lines: lines}
+	return lines[:len(lines):len(lines)]
+}
+
+func (m *model) buildInlineHeatmapLines(h *heatmapModel, width, height, selected int) []string {
 	showLegend := height >= 10
 	rowCap := max(1, height-2)
 	if showLegend {
@@ -224,8 +269,8 @@ func (m *model) inlineHeatmapLines(width, height int) []string {
 func (m *model) compactHeatmapLegend(width int) string {
 	h := &m.heat
 	parts := []string{mutedStyle.Render("scale")}
-	for i, glyph := range heatGlyphs {
-		parts = append(parts, heatStyle(i, false).Render(glyph))
+	for i := range heatGlyphs {
+		parts = append(parts, heatCell(i, false))
 	}
 	parts = append(parts, mutedStyle.Render(h.mode.Label()))
 	return truncateANSI(strings.Join(parts, "  "), max(1, width))
@@ -388,9 +433,12 @@ func (m *model) renderHeatmapBookRow(b heatmap.Book, width int, selected bool) s
 	}
 
 	barW := max(6, min(60, width-labelW-26))
+	var glyphs [len(heatGlyphs)]string
+	fillHeatGlyphs(&glyphs, !b.InScope)
 	var bar strings.Builder
+	bar.Grow(barW * 8)
 	for _, score := range heatmap.Bucket(b.Chapters, barW) {
-		bar.WriteString(heatCell(heatLevel(score), !b.InScope))
+		bar.WriteString(glyphs[heatLevel(score)])
 	}
 	nums := fmt.Sprintf("%4d %5.1f%%", b.Matches, 100*b.Density)
 	if !b.InScope {
@@ -414,12 +462,15 @@ func (m *model) renderHeatmapChapterRow(ch heatmap.Chapter, width int, selected 
 	barW := max(6, min(60, width-32))
 	level := heatLevel(ch.Score)
 	filled := min(barW, int(ch.Score*float64(barW)+0.5))
+	var glyphs [len(heatGlyphs)]string
+	fillHeatGlyphs(&glyphs, false)
 	var bar strings.Builder
+	bar.Grow(barW * 8)
 	for i := 0; i < barW; i++ {
 		if i < filled {
-			bar.WriteString(heatCell(level, false))
+			bar.WriteString(glyphs[level])
 		} else {
-			bar.WriteString(heatCell(0, false))
+			bar.WriteString(glyphs[0])
 		}
 	}
 	top := ""
@@ -438,8 +489,8 @@ func (m *model) heatmapLegend(width int) string {
 	parts := []string{
 		mutedStyle.Render("scale"),
 	}
-	for i, glyph := range heatGlyphs {
-		parts = append(parts, heatStyle(i, false).Render(glyph))
+	for i := range heatGlyphs {
+		parts = append(parts, heatCell(i, false))
 	}
 	metric := h.mode.Label()
 	if h.mode == heatmap.ModeDensity {

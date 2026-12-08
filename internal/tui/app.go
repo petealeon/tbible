@@ -89,6 +89,12 @@ type model struct {
 	// lines instead of re-wrapping and re-styling the verse.
 	preview previewCache
 
+	// helpCache and inlineHeat memoise rendered blocks whose inputs are layout
+	// and colours rather than keystrokes, so scrolling and blink redraws reuse
+	// them the same way.
+	helpCache  helpCache
+	inlineHeat inlineHeatCache
+
 	help       bool
 	helpScroll int
 
