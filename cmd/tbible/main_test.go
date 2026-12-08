@@ -1,14 +1,17 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/petealeon/tbible/v2/internal/embedded"
+	"github.com/petealeon/tbible/v2/internal/packs"
 	"github.com/petealeon/tbible/v2/internal/ref"
 	"github.com/petealeon/tbible/v2/internal/search"
 )
@@ -197,6 +200,51 @@ func TestHighlightMatches(t *testing.T) {
 	}
 	if got := highlightMatches("nothing here", q); got != "nothing here" {
 		t.Fatalf("unmatched text = %q", got)
+	}
+}
+
+// A pack that is present but unreadable must report why, not claim the
+// translation is absent from a list the user can see it in.
+func TestLoadTranslationReportsPackFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TBIBLE_PACKS_DIR", dir)
+	index := append([]byte(nil), embedded.IndexBytes()...)
+	binary.LittleEndian.PutUint16(index[4:6], 99)
+
+	f, err := os.Create(packs.Path(dir, "asv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := packs.Content{
+		Manifest: packs.Manifest{ID: "asv", Name: "American Standard Version"},
+		Corpus:   embedded.CorpusBytes(),
+		Index:    index,
+	}
+	if _, err := packs.Write(f, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = loadTranslation("asv")
+	if err == nil {
+		t.Fatal("expected an error for an unreadable pack")
+	}
+	if !strings.Contains(err.Error(), "unsupported version 99") {
+		t.Fatalf("error lost the cause: %v", err)
+	}
+	if strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("error claims the translation is missing: %v", err)
+	}
+}
+
+func TestLoadTranslationMissingPack(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "empty")
+	t.Setenv("TBIBLE_PACKS_DIR", dir)
+	_, _, err := loadTranslation("asv")
+	if err == nil || !strings.Contains(err.Error(), "is not installed") {
+		t.Fatalf("error = %v, want not installed", err)
 	}
 }
 

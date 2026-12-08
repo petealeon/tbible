@@ -136,11 +136,11 @@ func (l *Library) Get(id string) (*corpus.Bible, *search.Index, error) {
 	l.setNameLocked(id, c.Manifest.Name)
 	bible, err := corpus.Open(c.Corpus)
 	if err != nil {
-		return nil, nil, fmt.Errorf("translation %q corpus: %w", id, err)
+		return nil, nil, fmt.Errorf("translation %q: %w", id, err)
 	}
 	index, err := search.Open(c.Index)
 	if err != nil {
-		return nil, nil, fmt.Errorf("translation %q index: %w", id, err)
+		return nil, nil, fmt.Errorf("translation %q: %w", id, err)
 	}
 	l.cache[id] = &loaded{bible: bible, index: index}
 	l.order = append(l.order, id)

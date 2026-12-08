@@ -4,8 +4,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -157,6 +159,12 @@ func loadTranslation(id string) (*corpus.Bible, *search.Index, error) {
 	}
 	b, ix, err := lib.Get(id)
 	if err != nil {
+		// Only a missing file means not installed. A pack that exists but
+		// cannot be opened says why, so a stale or newer pack is not reported
+		// as absent from a list it is visibly in.
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
 		available, _ := lib.Available()
 		ids := make([]string, len(available))
 		for i, t := range available {
