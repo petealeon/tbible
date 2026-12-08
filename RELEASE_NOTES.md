@@ -1,3 +1,26 @@
+# tbible 2.3.0
+
+This release is about speed. Startup, search, cursor movement, and scrolling all
+do less work; the corpus, pack container, state file, and TUI layout are
+unchanged.
+
+- Launch time drops from roughly 380 ms to 32 ms, and resident memory from about
+  100 MB to 47 MB, by opening the corpus, index, Strong's lexicon, and parallel
+  translations away from the first frame, and by handing decoded buffers back
+  once they are no longer needed.
+- A quoted phrase is answered from token positions instead of re-reading and
+  tokenising candidate verses: `"the lord"` falls from 49 ms to 1.4 ms on the
+  KJV, and phrase queries in downloaded translations get about 3x faster.
+- The search screen ranks only the rows it displays and reuses rendered rows,
+  the preview, the help text, and the heatmap across keystrokes.
+- The reader caches its laid-out chapter per verse, so moving the cursor no
+  longer re-wraps and re-styles the whole chapter.
+- The index format is now version 2, which adds token positions. Existing packs
+  keep working: a version 1 index is still read, and its phrase queries are
+  verified against verse text instead.
+- A pack that exists but cannot be opened now reports why, instead of claiming
+  the translation is not installed.
+
 # tbible 2.2.1
 
 This patch makes the translations picker responsive. The corpus, Strong's data,

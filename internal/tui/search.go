@@ -829,9 +829,8 @@ type previewKey struct {
 	strongsFocus int
 	strongsVerse string
 	translation  string
-	parallels    uint64
+	parallels    string
 	storeRev     uint64
-	dictLoaded   bool
 }
 
 func (m *model) previewKey(width, height int) previewKey {
@@ -843,7 +842,6 @@ func (m *model) previewKey(width, height int) previewKey {
 		translation: m.translationID,
 		parallels:   m.parallelFingerprint(),
 		storeRev:    m.store.Revision(),
-		dictLoaded:  m.strongsDict != nil,
 	}
 	if m.sel >= 0 && m.sel < len(m.flat) {
 		r := &m.flat[m.sel]
@@ -859,17 +857,19 @@ func (m *model) previewKey(width, height int) previewKey {
 	return k
 }
 
-// parallelFingerprint identifies the selected parallel translations, which
-// change the preview's second block without touching the focused row.
-func (m *model) parallelFingerprint() uint64 {
-	h := uint64(14695981039346656037)
-	for _, p := range m.parallel {
-		for i := 0; i < len(p.id); i++ {
-			h = (h ^ uint64(p.id[i])) * 1099511628211
-		}
-		h = (h ^ 0xff) * 1099511628211
+// parallelFingerprint lists the loaded secondary translations, which change the
+// preview and the reader without touching the focused row. Both caches key on
+// this rather than on the requested ids, so a selection changed while a load is
+// in flight is not mistaken for the set actually on screen.
+func (m *model) parallelFingerprint() string {
+	if len(m.parallel) == 0 {
+		return ""
 	}
-	return h
+	ids := make([]string, len(m.parallel))
+	for i, p := range m.parallel {
+		ids[i] = p.id
+	}
+	return strings.Join(ids, ", ")
 }
 
 func (m *model) previewLines(width, height int) []string {

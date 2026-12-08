@@ -269,7 +269,9 @@ func open(data []byte, borrow bool) (*Bible, error) {
 // ensureStrongs decodes the compact Strong's records into the flat table that
 // Verse.Strongs reads. It runs once, the first time any verse asks for tags.
 func (d *decorations) ensureStrongs() {
-	if d.strongs != nil || len(d.strongRaw) == 0 || d.bible == nil {
+	// strongRaw is immutable once the corpus is open, so only the Once below
+	// needs to be safe against concurrent first use.
+	if len(d.strongRaw) == 0 || d.bible == nil {
 		return
 	}
 	d.strongOnce.Do(func() {

@@ -32,13 +32,12 @@ const (
 )
 
 type transRow struct {
-	kind      transRowKind
-	id        string
-	name      string
-	detail    string
-	status    string
-	installed bool
-	entry     catalog.Entry
+	kind   transRowKind
+	id     string
+	name   string
+	detail string
+	status string
+	entry  catalog.Entry
 }
 
 type catalogMsg struct {
@@ -73,7 +72,7 @@ func cleanParallelIDs(ids []string, primary string) []string {
 	seen := map[string]bool{primary: true}
 	for _, id := range ids {
 		id = strings.ToLower(strings.TrimSpace(id))
-		if id == "" || seen[id] || id == library.KJVId && primary == library.KJVId {
+		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
@@ -196,11 +195,10 @@ func (m *model) rebuildTransRows() {
 	var rows []transRow
 	for _, t := range available {
 		row := transRow{
-			kind:      transInstalled,
-			id:        t.ID,
-			name:      t.Name,
-			detail:    "installed locally",
-			installed: true,
+			kind:   transInstalled,
+			id:     t.ID,
+			name:   t.Name,
+			detail: "installed locally",
 		}
 		switch {
 		case t.ID == m.translationID:
@@ -253,6 +251,14 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// actionLabel capitalises a pack operation for a status prefix.
+func actionLabel(action string) string {
+	if action == "" {
+		return action
+	}
+	return strings.ToUpper(action[:1]) + action[1:]
 }
 
 func (m *model) handleTransKey(msg tea.KeyMsg) tea.Cmd {
@@ -422,7 +428,7 @@ func (m *model) finishCatalogRefresh(msg catalogMsg) {
 	}
 	m.cat = msg.cat
 	m.rebuildTransRows()
-	m.setStatus("Catalog updated · "+fmt.Sprintf("%d translations", len(msg.cat.Translations)), false)
+	m.setStatus(fmt.Sprintf("Catalog updated · %d translations", len(msg.cat.Translations)), false)
 }
 
 func (m *model) installCatalog(e catalog.Entry) tea.Cmd {
@@ -450,7 +456,7 @@ func (m *model) installCatalog(e catalog.Entry) tea.Cmd {
 func (m *model) finishPackAction(msg packMsg) {
 	m.transBusy = false
 	if msg.err != nil {
-		m.setStatus(strings.Title(msg.action)+" failed: "+msg.err.Error(), true)
+		m.setStatus(actionLabel(msg.action)+" failed: "+msg.err.Error(), true)
 		return
 	}
 	m.packLib.Invalidate(msg.id)

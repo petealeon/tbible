@@ -27,23 +27,21 @@ const (
 	indexHeader             = 64
 	dictRecord              = 24
 	dictRecordV1            = 20
-	// Postings are varint pairs: delta verse id, term frequency. Positions are
-	// written after the postings, in the same token order, as a delta per
-	// occurrence: the first occurrence in a verse is stored as position+1 and
-	// every later one as the gap to the previous occurrence, so no delta is
-	// ever zero.
 )
 
+// Postings are varint pairs: delta verse id, term frequency. Positions are
+// written after the postings, in the same token order, as a delta per
+// occurrence: the first occurrence in a verse is stored as position+1 and every
+// later one as the gap to the previous occurrence, so no delta is ever zero.
 type posting struct {
 	verse uint32
 	tf    uint16
 }
 
-// tokenEntry is kept deliberately small. Postings live either in parallel
-// arrays (for freshly built indexes) or as byte ranges into postBytes (for
-// indexes read from disk/embedded data). postLen is a count for arrays and a
-// byte length for postBytes; docFreq is always the posting count. posOff is a
-// byte offset into posBytes, where this token's positions begin.
+// tokenEntry is kept deliberately small. Postings and positions are byte ranges
+// into postBytes and posBytes, decoded on demand; docFreq is the posting count,
+// postLen the length of the posting range, and posOff where this token's
+// positions begin.
 type tokenEntry struct {
 	token   string
 	docFreq uint32

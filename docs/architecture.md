@@ -58,12 +58,23 @@ cannot drift.
 
 ## Search index
 
-`search.Build` creates an immutable index with token dictionary, postings,
-document lengths, and per-book counts. `search.OpenBorrowed` also views bytes
-without copying. `Index.CheckCorpus` verifies that the index was built from the
-given corpus before either KJV or a pack is used for search. Ranking is BM25
+`search.Build` creates an immutable index with a token dictionary, postings,
+token positions, document lengths, and per-book counts. `search.OpenBorrowed`
+views bytes without copying and validates every posting and position range when
+the index is opened. `Index.CheckCorpus` verifies that the index was built from
+the given corpus before either KJV or a pack is used for search. Ranking is BM25,
 with exact phrase, prefix, exclusion, scope, and reference parsing layered on
 top in `internal/search` and `internal/ref`.
+
+The index magic is `TBI2` and the format version is `2`. Version 2 adds a
+positions section, so a quoted phrase is matched from token positions as one
+unit: the rarest word's postings are walked once instead of intersecting its
+members' posting lists and re-reading verse text. Positions are stored per token
+in posting order as one varint per occurrence (the first as position+1, later
+ones as the gap), and walking past a posting costs only its position bytes.
+Version 1 indexes stay readable: their phrase queries intersect the member terms
+and verify each candidate against the verse text. `Index.Write` refuses an index
+without positions, because a version 1 blob cannot invent them.
 
 ## USFM source handling
 

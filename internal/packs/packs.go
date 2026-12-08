@@ -373,7 +373,7 @@ func Load(dir, id string) (*Content, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readPack(bytes.NewReader(data), unpackedSize(data))
+	return Decode(data)
 }
 
 // Installed lists the ids of installed packs.

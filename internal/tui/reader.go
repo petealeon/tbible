@@ -86,7 +86,9 @@ type readerLayoutKey struct {
 	selFirst, selLast uint16
 	inSelection       bool
 	notesRev          uint64
-	parallel          string
+	// parallel names the loaded secondary translations rather than the request:
+	// a background load landing changes what the chapter shows.
+	parallel string
 }
 
 // readerVerseKey identifies one verse's lines inside a cached layout.
@@ -123,17 +125,20 @@ func (m *model) readerLayout(width int) ([]readerLine, map[int]int) {
 	width = max(10, width)
 	verses := m.bible.ChapterVerses(m.reader.bookID, m.reader.chapter)
 
+	selFirst, selLast, inSelection := m.selectionInChapter(m.reader.chapter)
 	key := readerLayoutKey{
-		bookID:   m.reader.bookID,
-		chapter:  m.reader.chapter,
-		width:    width,
-		numbers:  m.reader.showNumbers,
-		notes:    m.reader.showNotes,
-		strongs:  m.reader.showStrongs,
-		notesRev: m.store.Revision(),
-		parallel: m.translationID + "|" + strings.Join(m.parallelIDs, ","),
+		bookID:      m.reader.bookID,
+		chapter:     m.reader.chapter,
+		width:       width,
+		numbers:     m.reader.showNumbers,
+		notes:       m.reader.showNotes,
+		strongs:     m.reader.showStrongs,
+		selFirst:    selFirst,
+		selLast:     selLast,
+		inSelection: inSelection,
+		notesRev:    m.store.Revision(),
+		parallel:    m.translationID + "|" + m.parallelFingerprint(),
 	}
-	key.selFirst, key.selLast, key.inSelection = m.selectionInChapter(m.reader.chapter)
 
 	cache := &m.rcache
 	if !cache.valid || cache.key != key {
@@ -145,9 +150,9 @@ func (m *model) readerLayout(width int) ([]readerLine, map[int]int) {
 	ctx := readerContext{
 		width:         width,
 		notes:         m.notesByKey(),
-		selFirst:      key.selFirst,
-		selLast:       key.selLast,
-		inSelection:   key.inSelection,
+		selFirst:      selFirst,
+		selLast:       selLast,
+		inSelection:   inSelection,
 		activeStrongs: m.reader.showStrongs,
 	}
 
@@ -192,12 +197,12 @@ func (m *model) renderReaderVerse(i int, v *corpus.Verse, vn int, selected bool,
 			lines = append(lines, readerLine{verse: vn})
 		}
 		for _, h := range v.Headings() {
-			style := sectionHead
+			style := styledHead
 			if h.Kind == "title" {
-				style = noteStyle
+				style = styledNote
 			}
 			for _, rg := range wrapRanges(h.Text, ctx.width-2) {
-				lines = append(lines, readerLine{text: "  " + style.Render(h.Text[rg.Start:rg.End]), verse: vn})
+				lines = append(lines, readerLine{text: "  " + style.render(h.Text[rg.Start:rg.End]), verse: vn})
 			}
 		}
 		lines = append(lines, readerLine{verse: vn})

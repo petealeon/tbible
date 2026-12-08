@@ -274,11 +274,19 @@ func (m *model) strongsView() string {
 // strongsSummary renders a short dictionary note for the focused tagged word
 // in v, used by the reader sidebar and the search preview.
 func (m *model) strongsSummary(v *corpus.Verse, width int) []string {
-	dict := m.dictionary()
-	if v == nil || len(v.Strongs()) == 0 || dict == nil {
+	if v == nil {
 		return nil
 	}
 	spans := v.Strongs()
+	if len(spans) == 0 {
+		return nil
+	}
+	// Only verses that carry tags need the lexicon, and asking for it loads the
+	// whole dictionary when it has not landed yet.
+	dict := m.dictionary()
+	if dict == nil {
+		return nil
+	}
 	idx := m.activeStrongsIndex(v)
 	span := spans[idx]
 	e, ok := dict.Lookup(span.Greek, span.Number)
@@ -303,11 +311,17 @@ func (m *model) strongsSummary(v *corpus.Verse, width int) []string {
 
 // shortStrongsSummary is a one-line variant for constrained panels.
 func (m *model) shortStrongsSummary(v *corpus.Verse, width int) string {
-	dict := m.dictionary()
-	if v == nil || len(v.Strongs()) == 0 || dict == nil {
+	if v == nil {
 		return ""
 	}
 	spans := v.Strongs()
+	if len(spans) == 0 {
+		return ""
+	}
+	dict := m.dictionary()
+	if dict == nil {
+		return ""
+	}
 	span := spans[m.activeStrongsIndex(v)]
 	e, ok := dict.Lookup(span.Greek, span.Number)
 	if !ok {

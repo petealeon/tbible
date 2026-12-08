@@ -1190,9 +1190,8 @@ func padTo(s string, width int) string {
 	return s + strings.Repeat(" ", width-w)
 }
 
-// lineWidth is the display width of the widest line in s. It matches
-// lipgloss.Width for single-line text without its per-call split allocation,
-// which is the case padTo and the header lines are always in.
+// lineWidth is the display width of the widest line in s. For the single-line
+// strings padTo pads it matches lipgloss.Width without the split allocation.
 func lineWidth(s string) int {
 	if strings.IndexByte(s, '\n') < 0 {
 		return ansi.StringWidth(s)

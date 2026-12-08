@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "2.2.1",
+  [string]$Version = "2.3.0",
   [string]$InstallDir = "$env:LOCALAPPDATA\Programs\tbible",
   [string]$BaseUri = "",
   [switch]$Source,

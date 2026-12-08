@@ -324,7 +324,7 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 			if !verify.matches(text(int(h.verse))) {
 				continue
 			}
-			h.weight += 8 * float64(len(q.Phrases))
+			h.weight += phraseBonus * float64(len(q.Phrases))
 		}
 		kept = append(kept, h)
 	}
@@ -347,6 +347,11 @@ type weighted struct {
 const (
 	bm25K1 = 1.2
 	bm25B  = 0.75
+	// phraseBonus is added to a verse's weight for each phrase it satisfies, so
+	// an exact phrase match outranks a verse that merely holds the same words
+	// apart. It applies whether the phrase was matched from token positions or
+	// verified against verse text on a version 1 index.
+	phraseBonus = 8
 )
 
 // allMatches copies the verse-ordered hits for callers that aggregate over the

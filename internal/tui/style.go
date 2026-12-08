@@ -201,13 +201,3 @@ func heatLevel(score float64) int {
 		return 4
 	}
 }
-
-// heatStyle returns the style for a heatmap cell. Out-of-scope cells are
-// dimmed but keep their shape so the overall distribution remains visible.
-func heatStyle(level int, dim bool) lipgloss.Style {
-	level = min(max(level, 0), len(heatStyles)-1)
-	if dim {
-		return mutedStyle
-	}
-	return heatStyles[level]
-}

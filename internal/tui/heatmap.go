@@ -45,11 +45,6 @@ type heatmapModel struct {
 	builderBible *corpus.Bible
 }
 
-func heatGlyph(level int) string {
-	level = min(max(level, 0), len(heatGlyphs)-1)
-	return heatGlyphs[level]
-}
-
 // closeHeatmap returns to the screen that opened the map and restores the
 // omnibox when the map was opened with Ctrl-H or F2 while typing.
 func (m *model) closeHeatmap() tea.Cmd {

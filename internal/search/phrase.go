@@ -181,7 +181,7 @@ func (ix *Index) phraseHits(phrases [][]string) []weighted {
 	// verses where every word meets.
 	bufs := make([][]uint16, len(entries))
 	view := make([][]uint16, width)
-	bonus := 8 * float64(len(plans))
+	bonus := phraseBonus * float64(len(plans))
 	it := &iters[driver]
 	var out []weighted
 	for it.advance() {
