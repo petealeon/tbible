@@ -279,6 +279,14 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 	}
 
 	hits := ix.intersect(lists, opts)
+	// A quoted phrase is an exact requirement, not a bag of words relaxation
+	// may discard: dropping it wholesale would return verses that do not
+	// contain the phrase at all. Only ordinary terms take part in the
+	// leave-one-out fallback below.
+	phraseIdx := -1
+	if phraseList != nil {
+		phraseIdx = len(lists) - 1
+	}
 	if len(hits) == 0 && len(lists) > 1 {
 		// Leave-one-out fallback: prefer verses that match all but one term
 		// over a plain union, which lets a single common term dominate. Each
@@ -286,6 +294,9 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 		// map only on this rare path.
 		best := make(map[uint32]float64)
 		for i := range lists {
+			if i == phraseIdx {
+				continue
+			}
 			part := make([][]weighted, 0, len(lists)-1)
 			part = append(part, lists[:i]...)
 			part = append(part, lists[i+1:]...)
@@ -303,6 +314,11 @@ func (ix *Index) Search(q Query, text func(int) string, opts Options) Result {
 			}
 			// The map walk above is unordered; ranking relies on verse order.
 			sortByVerse(hits)
+		} else if phraseList != nil {
+			// Every term is absent from the phrase's verses; show the phrase
+			// matches rather than a union that abandons the quoted text.
+			hits = phraseList
+			res.Relaxed = true
 		} else {
 			hits = ix.union(lists, opts)
 			res.Relaxed = len(hits) > 0

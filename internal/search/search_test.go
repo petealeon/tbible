@@ -163,6 +163,38 @@ func TestSearchSynthetic(t *testing.T) {
 	}
 }
 
+// A quoted phrase is an exact requirement. Relaxing a mixed phrase/term query
+// may drop the term, but it must never drop the phrase: that would return
+// verses that do not contain the quoted text at all.
+func TestRelaxedPhraseStaysRequired(t *testing.T) {
+	ix, text := testIndex(t)
+	// "alpha beta" matches verse 4; epsilon matches verse 2; no verse has both.
+	res := ix.Search(search.ParseQuery(`"alpha beta" epsilon`), text, search.Options{Limit: 10})
+	if !res.Relaxed {
+		t.Fatalf("mixed phrase query was not relaxed: %+v", res)
+	}
+	if res.Total != 1 || len(res.Hits) != 1 || res.Hits[0].Verse != 4 {
+		t.Fatalf("relaxed phrase = total %d, hits %+v; want only verse 4", res.Total, res.Hits)
+	}
+	for _, h := range res.Hits {
+		if !strings.Contains(text(h.Verse), "alpha beta") {
+			t.Fatalf("relaxed result verse %d lacks the phrase: %q", h.Verse, text(h.Verse))
+		}
+	}
+
+	// When no term shares a verse with the phrase, the phrase matches are still
+	// the only acceptable relaxation; the terms must not widen the result.
+	res = ix.Search(search.ParseQuery(`"alpha gamma" epsilon zeta`), text, search.Options{Limit: 10})
+	if !res.Relaxed {
+		t.Fatalf("phrase with unrelated terms was not relaxed: %+v", res)
+	}
+	for _, h := range res.Hits {
+		if !strings.Contains(text(h.Verse), "alpha gamma") {
+			t.Fatalf("relaxed result verse %d lacks the phrase: %q", h.Verse, text(h.Verse))
+		}
+	}
+}
+
 func TestSearchKeepsEveryMatchBeyondLimit(t *testing.T) {
 	ix, text := testIndex(t)
 	res := ix.Search(search.ParseQuery("alpha"), text, search.Options{Limit: 1})
