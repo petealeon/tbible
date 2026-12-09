@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	packTag    = "packs-v1"
+	packTag    = "packs-v2"
 	releaseURL = "https://github.com/petealeon/tbible/releases/download/" + packTag
 )
 

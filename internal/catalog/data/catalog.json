@@ -1,7 +1,7 @@
 {
   "version": 1,
   "updated": "2026-11-21",
-  "source": "https://github.com/petealeon/tbible/releases/download/packs-v1/catalog.json",
+  "source": "https://github.com/petealeon/tbible/releases/download/packs-v2/catalog.json",
   "translations": [
     {
       "id": "asv",
@@ -10,7 +10,7 @@
       "description": "Public domain (1901)",
       "license": "Public domain (1901)",
       "source": "https://ebible.org/eng-asv",
-      "url": "https://github.com/petealeon/tbible/releases/download/packs-v1/asv.tbp",
+      "url": "https://github.com/petealeon/tbible/releases/download/packs-v2/asv.tbp",
       "sha256": "c8e45bd3861aef965d29140d4305f5850e1e839b73f40eecfaa5d35b8a5edd01",
       "size": 5096859,
       "built": "2026-11-21"
@@ -22,7 +22,7 @@
       "description": "Public domain",
       "license": "Public domain",
       "source": "https://ebible.org/eng-web",
-      "url": "https://github.com/petealeon/tbible/releases/download/packs-v1/web.tbp",
+      "url": "https://github.com/petealeon/tbible/releases/download/packs-v2/web.tbp",
       "sha256": "067df1c7fc304530f36e7b86c650c49605e5cc6ad4fe0e0dc4b9ffec9bcbad00",
       "size": 4691765,
       "built": "2026-11-21"
@@ -34,7 +34,7 @@
       "description": "Public domain",
       "license": "Public domain",
       "source": "https://ebible.org/engwmb",
-      "url": "https://github.com/petealeon/tbible/releases/download/packs-v1/wmb.tbp",
+      "url": "https://github.com/petealeon/tbible/releases/download/packs-v2/wmb.tbp",
       "sha256": "eaa89e01f21149a56134ecb9eb3f006b79917460269274436e066c5f1f4d262c",
       "size": 4707165,
       "built": "2026-11-21"
@@ -46,7 +46,7 @@
       "description": "Public domain (1898)",
       "license": "Public domain (1898)",
       "source": "https://ebible.org/engylt",
-      "url": "https://github.com/petealeon/tbible/releases/download/packs-v1/ylt.tbp",
+      "url": "https://github.com/petealeon/tbible/releases/download/packs-v2/ylt.tbp",
       "sha256": "a677b9c91053b18c9c1f15a080d68bd5d088a1cfee2b354176605087ec85a2d9",
       "size": 2784730,
       "built": "2026-11-21"

@@ -6,8 +6,10 @@
   `github.com/petealeon/tbible/v2`.
 - v1 is preserved in `legacy/v1/` and on the `v1` branch with tag `v1.0.0`.
 - Application releases use tags `vX.Y.Z`. The v2.3 line is tagged `v2.3.0`.
-- Translation packs are versioned independently under the `packs-v1` tag. Pack
-  IDs and URLs are recorded in the committed catalog.
+- Translation packs are versioned independently, one release tag per index
+  format. The current tag is `packs-v2`; `packs-v1` stays published for older
+  clients that cannot read a v2 index. Pack IDs and URLs are recorded in the
+  committed catalog.
 
 ## Before a release
 
@@ -48,7 +50,7 @@ sha256sum -c tbible-2.3.0-checksums.txt
 - one standard archive per OS/architecture with only the executable;
 - one `*-offline.tar.gz` or `*-offline.zip` per platform containing the
   executable, catalog, and all four translation packs;
-- the standalone `.tbp` files and `catalog.json` for the `packs-v1` release;
+- the standalone `.tbp` files and `catalog.json` for the `packs-v2` release;
 - `tbible-2.3.0-checksums.txt` covering every asset.
 
 All release builds set `CGO_ENABLED=0`, use `-trimpath`, and inject the version
@@ -69,13 +71,15 @@ gh release create v2.3.0 \
   --notes-file RELEASE_NOTES.md
 ```
 
-Then publish the pack release using the exact catalog URLs:
+Then publish the pack release using the exact catalog URLs. Use a new tag only
+when the pack or index format changes; otherwise upload the rebuilt packs to the
+existing tag with `gh release upload <tag> ... --clobber`.
 
 ```sh
-gh release create packs-v1 \
+gh release create packs-v2 \
   dist/packs/asv.tbp dist/packs/web.tbp dist/packs/ylt.tbp dist/packs/wmb.tbp \
   dist/packs/catalog.json \
-  --title "tbible translation packs v1" \
+  --title "tbible translation packs v2" \
   --notes "Data-only public-domain translation packs. Hashes are in catalog.json."
 ```
 

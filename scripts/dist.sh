@@ -95,7 +95,7 @@ for goos, goarch in windows:
             zf.write(path, arcname="packs/" + os.path.basename(path))
     assets.append(offline)
 
-# Standalone pack assets are published under the packs-v1 release tag. Their
+# Standalone pack assets are published under the packs-v2 release tag. Their
 # checksums are also recorded here so a release can be verified in one place.
 for path in sorted(glob.glob(os.path.join(pack_dir, "*.tbp"))):
     assets.append(os.path.relpath(path, dist))
