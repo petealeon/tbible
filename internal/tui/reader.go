@@ -237,7 +237,12 @@ func (m *model) renderReaderVerse(i int, v *corpus.Verse, vn int, selected bool,
 	prefixWidth := lipgloss.Width(prefix)
 	textWidth := max(8, ctx.width-prefixWidth)
 	pad := strings.Repeat(" ", prefixWidth)
-	strongs := v.Strongs()
+	// Tags are only fetched when they are shown: asking for them decodes the
+	// translation's whole tag table, which is a third of its resident size.
+	var strongs []corpus.StrongSpan
+	if m.reader.showStrongs {
+		strongs = v.Strongs()
+	}
 	ranges := wrapVerseRanges(v.Text, textWidth, strongs, m.reader.showStrongs)
 	for j, rg := range ranges {
 		text := renderVerseRange(v.Text, rg.Start, rg.End, v.Italics(), v.RedLetter(), strongs, active, m.reader.showStrongs)
