@@ -1,3 +1,31 @@
+# tbible 2.4.0
+
+This release strengthens Strong's. The dictionary now docks beside the text
+instead of replacing the screen, numbers can be searched directly, and every
+entry reports where it occurs. Corpus, pack, index, and state formats are
+unchanged.
+
+- `d` opens **Strong's Pane** (`K` remains an alias): beside the text when the
+  terminal is wide enough, below it when it is not, and never as a full-screen
+  overlay. The highlighted word stays visible in a context line while you keep
+  reading with `j`/`k`, `w`/`W`, and the normal navigation keys.
+- The pane shows the entry's lemma, transliteration, gloss, occurrence total,
+  verse count, Old and New Testament split, top books, first occurrence, and the
+  translation the tags came from. `a` lists every tagged verse and `H` opens the
+  existing heatmap for that number.
+- The omnibox accepts `H7225` and `G3056` (any case) as Strong's lookups. An
+  exact number answers with its tagged verses, each row naming the word that
+  number refers to, with a compact entry banner above the list. `a` from the
+  pane lands on that same verse list, starting at the first verse.
+  `strongs:love` searches the lexicon by gloss, lemma, or transliteration. A
+  bare `7225` remains a chapter or verse reference.
+- Tag results respect the scope chip, and their complete match set feeds the
+  inline and full heatmaps without a word-index rerun.
+- The status line, screen footers, preview, and pane share one wording:
+  `d/K Strong's Pane`, `w/W Word`, `a All Verses`, `H Heatmap`, `Esc Close`.
+  The reader sidebar no longer repeats truncated hints.
+- Help, the command palette, and the README document the keys and syntax.
+
 # tbible 2.3.0
 
 This release is about speed. Startup, search, cursor movement, and scrolling all

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Entry is one lexicon headword, keyed by its base Strong's number.
@@ -31,10 +32,15 @@ type Entry struct {
 
 // Tag formats the entry's number as H7225 or G3056.
 func (e Entry) Tag() string {
-	if e.Greek {
-		return fmt.Sprintf("G%04d", e.Number)
+	return FormatTag(e.Greek, e.Number)
+}
+
+// FormatTag formats a Strong's number as H7225 or G3056.
+func FormatTag(greek bool, n uint16) string {
+	if greek {
+		return fmt.Sprintf("G%04d", n)
 	}
-	return fmt.Sprintf("H%04d", e.Number)
+	return fmt.Sprintf("H%04d", n)
 }
 
 type document struct {
@@ -44,9 +50,12 @@ type document struct {
 
 const documentVersion = 1
 
-// Dictionary is a read-only lexicon keyed by number and language.
+// Dictionary is a read-only lexicon keyed by number and language. The folded
+// search form is built once, on the first headword query.
 type Dictionary struct {
-	m map[uint32]Entry
+	m      map[uint32]Entry
+	once   sync.Once
+	folded []searchEntry
 }
 
 func key(greek bool, n uint16) uint32 {

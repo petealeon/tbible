@@ -5,7 +5,7 @@
 - The current source tree is v2. The Go module remains
   `github.com/petealeon/tbible/v2`.
 - v1 is preserved in `legacy/v1/` and on the `v1` branch with tag `v1.0.0`.
-- Application releases use tags `vX.Y.Z`. The v2.3 line is tagged `v2.3.0`.
+- Application releases use tags `vX.Y.Z`. The v2.4 line is tagged `v2.4.0`.
 - Translation packs are versioned independently, one release tag per index
   format. The current tag is `packs-v2`; `packs-v1` stays published for older
   clients that cannot read a v2 index. Pack IDs and URLs are recorded in the
@@ -40,9 +40,9 @@
 ## Building assets
 
 ```sh
-make dist VERSION=2.3.0
+make dist VERSION=2.4.0
 cd dist
-sha256sum -c tbible-2.3.0-checksums.txt
+sha256sum -c tbible-2.4.0-checksums.txt
 ```
 
 `scripts/dist.sh` produces:
@@ -51,7 +51,7 @@ sha256sum -c tbible-2.3.0-checksums.txt
 - one `*-offline.tar.gz` or `*-offline.zip` per platform containing the
   executable, catalog, and all four translation packs;
 - the standalone `.tbp` files and `catalog.json` for the `packs-v2` release;
-- `tbible-2.3.0-checksums.txt` covering every asset.
+- `tbible-2.4.0-checksums.txt` covering every asset.
 
 All release builds set `CGO_ENABLED=0`, use `-trimpath`, and inject the version
 with `-ldflags`.
@@ -64,10 +64,10 @@ mirrors and smoke tests. Production builds leave both unset and use GitHub.
 Publish the application release first so installer URLs resolve:
 
 ```sh
-gh release create v2.3.0 \
-  dist/tbible-2.3.0-* \
-  dist/tbible-2.3.0-checksums.txt \
-  --title "tbible 2.3.0" \
+gh release create v2.4.0 \
+  dist/tbible-2.4.0-* \
+  dist/tbible-2.4.0-checksums.txt \
+  --title "tbible 2.4.0" \
   --notes-file RELEASE_NOTES.md
 ```
 

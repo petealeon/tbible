@@ -42,7 +42,7 @@ var helpGroups = []helpGroup{
 			{"H / Ctrl-H / F2", "Open the heatmap; inline map follows the selected result in wide view"},
 			{"s", "Toggle inline Strong's tags"},
 			{"w / W", "Next / previous tagged word in the focused verse"},
-			{"K", "Open the dictionary entry for the highlighted word"},
+			{"d / K", "Open Strong's Pane for the highlighted word"},
 			{"S or Ctrl-S", "Save the current query to the library"},
 			{"y", "Copy the selected verse or range"},
 			{"b", "Bookmark the selected verse or range"},
@@ -64,7 +64,7 @@ var helpGroups = []helpGroup{
 			{"i", "Toggle your notes and translation footnotes"},
 			{"s", "Toggle inline Strong's tags"},
 			{"w / W", "Next / previous tagged word in the focused verse"},
-			{"K", "Open the dictionary entry for the highlighted word"},
+			{"d / K", "Open Strong's Pane for the highlighted word"},
 			{"v", "Toggle verse numbers"},
 			{"T", "Translations: choose primary or parallel views"},
 			{"Ctrl-B", "Toggle the chapter sidebar"},
@@ -109,6 +109,18 @@ var helpGroups = []helpGroup{
 		},
 	},
 	{
+		title: "Strong's pane",
+		entries: []helpEntry{
+			{"d / K", "Open Strong's Pane beside the text, or below it on narrow terminals"},
+			{"j / k", "Keep moving through verses and results; the pane follows"},
+			{"w / W", "Previous or next tagged word"},
+			{"PgUp / PgDn", "Scroll the dictionary entry"},
+			{"a", "Show every verse tagged with this number"},
+			{"H", "Open the heatmap for this number"},
+			{"Esc", "Close the pane"},
+		},
+	},
+	{
 		title: "Heatmap",
 		entries: []helpEntry{
 			{"wide", "Inline overview under the preview follows the selected result"},
@@ -122,6 +134,10 @@ var helpGroups = []helpGroup{
 	{
 		title: "Query syntax",
 		entries: []helpEntry{
+			{"H7225 or G3056", "List the verses for a number, each with the word it tagged"},
+			{"strongs:H7225", "The same lookup in its explicit form"},
+			{"strongs:love", "Search the Strong's lexicon by gloss or headword"},
+			{"7225", "A bare number stays a chapter or verse reference"},
 			{"shepherd", "All words must appear (BM25-ranked)"},
 			{"shep*", "Prefix match"},
 			{`"still waters"`, "Exact phrase in double quotes"},

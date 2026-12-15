@@ -104,7 +104,9 @@ func (m *model) wantAllMatches() bool {
 // was built for display only. Showing the heatmap is the only path that needs
 // it, so it pays for this once rather than every keystroke doing so.
 func (m *model) ensureAllMatches() {
-	if m.lastResult.Total == 0 || len(m.lastResult.AllMatches) >= m.lastResult.Total {
+	// Tag results come straight from the concordance with their full match set.
+	// Rerunning an empty word query for them would replace them with everything.
+	if m.resultKind != resultWords || m.lastResult.Total == 0 || len(m.lastResult.AllMatches) >= m.lastResult.Total {
 		return
 	}
 	res := m.index.Search(m.lastResult.Query, func(i int) string { return m.bible.Verses[i].Text }, search.Options{

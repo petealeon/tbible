@@ -32,6 +32,17 @@ const (
 	screenLibrary
 )
 
+// searchResultKind distinguishes keyword results, which may need their full
+// match set rebuilt for the heatmap, from Strong's tag results, which already
+// have it from the concordance.
+type searchResultKind uint8
+
+const (
+	resultNone searchResultKind = iota
+	resultWords
+	resultTag
+)
+
 type model struct {
 	bible *corpus.Bible
 	index *search.Index
@@ -69,6 +80,10 @@ type model struct {
 	interpretation string
 	matchQuery     search.Query
 	lastResult     search.Result
+	// resultKind says where lastResult came from. Tag results already carry
+	// their complete match set, so they must never be rerun as a word search.
+	resultKind     searchResultKind
+	resultTag      string
 	persistPending bool
 
 	reader   readerModel
@@ -128,17 +143,14 @@ type model struct {
 	heatReturnFocus bool
 
 	// Strong's state. strongsFocus is the tagged word highlighted inline in
-	// the focused verse; strongsIndex is the position inside the full-screen
-	// overlay, which starts where the inline focus was.
+	// the focused verse; strongs is the docked dictionary pane. The occurrence
+	// table is derived lazily per translation from the corpus span table.
 	strongsFocus      int
 	strongsFocusVerse string
-	strongsOpen       bool
+	strongs           strongsPanel
 	strongsDict       *strongs.Dictionary
-	strongsSpans      []corpus.StrongSpan
-	strongsText       string
-	strongsVerse      string
-	strongsIndex      int
-	strongsScroll     int
+	strongsConc       *strongs.Concordance
+	strongsConcBible  *corpus.Bible
 }
 
 type copiedMsg struct {
@@ -203,7 +215,7 @@ func newModel(b *corpus.Bible, ix *search.Index, st *store.Store) *model {
 	ti := textinput.New()
 	ti.Prompt = "/ "
 	ti.PromptStyle = promptStyle
-	ti.Placeholder = "Search or type a reference — John 3:16, shepherd, \"still waters\""
+	ti.Placeholder = "Search — John 3:16, shepherd, H7225, \"still waters\""
 	ti.CharLimit = 200
 	ti.Focus()
 	m.input = ti
@@ -292,6 +304,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case transRebuildMsg:
 		m.rebuild()
+		m.syncStrongsPanel()
 		return m, nil
 	case persistStateMsg:
 		if !m.persistPending {
@@ -308,58 +321,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		m.status = ""
-		if msg.String() == "ctrl+c" {
-			// History and last-read writes are debounced; flush them on quit.
-			_ = m.store.Save()
-			return m, tea.Quit
-		}
-		if msg.String() == "ctrl+x" {
-			m.hidden = !m.hidden
-			return m, nil
-		}
-		if m.hidden {
-			// Swallow the key that restores the screen.
-			m.hidden = false
-			return m, nil
-		}
-		// The heatmap is reachable while typing in the omnibox, where H is
-		// ordinary text. Ctrl-H works regardless of focus; F2 is an alias.
-		if key := msg.String(); key == "ctrl+h" || key == "f2" {
-			if m.heat.open {
-				return m, m.closeHeatmap()
-			}
-			if m.scr == screenSearch && !m.resultsFocused && strings.TrimSpace(m.input.Value()) != "" {
-				m.rebuild()
-			}
-			m.heatReturnFocus = m.scr == screenSearch && !m.resultsFocused
-			return m, m.openHeatmap()
-		}
-		if m.strongsOpen {
-			return m, m.handleStrongsKey(msg)
-		}
-		if m.transOpen {
-			return m, m.handleTransKey(msg)
-		}
-		if m.help {
-			return m, m.handleHelpKey(msg)
-		}
-		if m.palette {
-			return m, m.handlePaletteKey(msg)
-		}
-		if m.noteOpen {
-			return m, m.handleNoteKey(msg)
-		}
-		if m.heat.open {
-			return m, m.handleHeatmapKey(msg)
-		}
-		switch m.scr {
-		case screenReader:
-			return m, m.handleReaderKey(msg)
-		case screenLibrary:
-			return m, m.handleLibraryKey(msg)
-		default:
-			return m, m.handleSearchKey(msg)
-		}
+		cmd := m.handleKey(msg)
+		// Derived Strong's state belongs to Update. View only reads it, so a
+		// cursor-blink redraw can never change what the pane shows.
+		m.syncStrongsPanel()
+		return m, cmd
 	}
 	// Forward blink and cursor messages to the active editor.
 	var cmd tea.Cmd
@@ -375,15 +341,66 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// handleKey routes a key to the active overlay or screen. Keeping this outside
+// Update lets every key path share the same post-key Strong's synchronisation.
+func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
+	if msg.String() == "ctrl+c" {
+		// History and last-read writes are debounced; flush them on quit.
+		_ = m.store.Save()
+		return tea.Quit
+	}
+	if msg.String() == "ctrl+x" {
+		m.hidden = !m.hidden
+		return nil
+	}
+	if m.hidden {
+		// Swallow the key that restores the screen.
+		m.hidden = false
+		return nil
+	}
+	// The heatmap is reachable while typing in the omnibox, where H is
+	// ordinary text. Ctrl-H works regardless of focus; F2 is an alias.
+	if key := msg.String(); key == "ctrl+h" || key == "f2" {
+		if m.heat.open {
+			return m.closeHeatmap()
+		}
+		if m.scr == screenSearch && !m.resultsFocused && strings.TrimSpace(m.input.Value()) != "" {
+			m.rebuild()
+		}
+		m.heatReturnFocus = m.scr == screenSearch && !m.resultsFocused
+		return m.openHeatmap()
+	}
+	if m.transOpen {
+		return m.handleTransKey(msg)
+	}
+	if m.help {
+		return m.handleHelpKey(msg)
+	}
+	if m.palette {
+		return m.handlePaletteKey(msg)
+	}
+	if m.noteOpen {
+		return m.handleNoteKey(msg)
+	}
+	if m.heat.open {
+		return m.handleHeatmapKey(msg)
+	}
+	switch m.scr {
+	case screenReader:
+		return m.handleReaderKey(msg)
+	case screenLibrary:
+		return m.handleLibraryKey(msg)
+	default:
+		return m.handleSearchKey(msg)
+	}
+}
+
 func (m *model) View() string {
 	if m.width <= 0 || m.height <= 0 || m.hidden {
 		return ""
 	}
 	if m.help {
 		return m.helpView()
-	}
-	if m.strongsOpen {
-		return m.strongsView()
 	}
 	if m.transOpen {
 		return m.transView()
@@ -464,6 +481,7 @@ func (m *model) openReference(r ref.Reference) tea.Cmd {
 	if r.BookID == 0 {
 		return nil
 	}
+	m.closeStrongs()
 	if r.Chapter == 0 {
 		r.Chapter = 1
 	}
@@ -980,6 +998,7 @@ func (m *model) saveSearch() {
 }
 
 func (m *model) focusSearch() tea.Cmd {
+	m.closeStrongs()
 	m.scr = screenSearch
 	m.resultsFocused = false
 	m.input.Focus()
@@ -1053,6 +1072,7 @@ func (m *model) runCommand(id string) tea.Cmd {
 	case "search":
 		return m.focusSearch()
 	case "library", "bookmarks", "notes", "history", "saved", "calendar":
+		m.closeStrongs()
 		filter := libAll
 		switch id {
 		case "bookmarks":
@@ -1097,12 +1117,19 @@ func (m *model) runCommand(id string) tea.Cmd {
 	case "strongs":
 		return m.toggleStrongs()
 	case "strongs-entry":
-		r, v, ok := m.focusedVerse()
+		if m.scr == screenLibrary {
+			m.setStatus("Open a verse in search or the reader first", true)
+			return nil
+		}
+		if r, ok := m.focusedRow(); ok && r.kind == rowStrongs {
+			return m.openStrongsTag(r.key)
+		}
+		_, v, ok := m.focusedVerse()
 		if !ok {
 			m.setStatus("Select a verse first", true)
 			return nil
 		}
-		return m.openStrongs(r, v)
+		return m.openStrongs(v)
 	case "strongs-next":
 		return m.moveStrongsFocus(1)
 	case "strongs-prev":
@@ -1132,6 +1159,7 @@ func (m *model) runCommand(id string) tea.Cmd {
 	case "note":
 		return m.beginNote()
 	case "home":
+		m.closeStrongs()
 		m.scr = screenSearch
 		m.resultsFocused = true
 		if m.query == "" {

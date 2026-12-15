@@ -111,6 +111,13 @@ space separated lists, lowercase input, and folds extended forms back to the
 base code for lookup. Definitions are capped at 8,000 bytes so a malformed
 entry cannot flood the terminal.
 
+`Concordance` derives a number-to-verses table from the corpus's existing
+Strong's span table on first lookup, cached per translation. It backs the
+omnibox tag queries, the pane's occurrence stats, the tagged-verse list, and the
+per-tag heatmap without adding an on-disk index. `Search` scans a folded
+in-memory form of the lexicon for `strongs:term` queries, ranking exact
+headwords above prefixes and gloss substrings.
+
 ## Packs: TBP1
 
 A translation pack is one gzip-compressed file with extension `.tbp`:
@@ -168,8 +175,14 @@ The Bubble Tea model has one `Update`/`View` pair and explicit screen state:
 - search/omnibox with result sections and a preview;
 - reader with sidebar and docked note editor;
 - library with bookmarks, notes, history, saved searches, and calendar;
-- overlays for help, command palette, Strong's entry, translations, and
-  heatmap.
+- a docked Strong's pane that splits the reader or search body, choosing a side
+  column or a stacked panel from the available width. It has three explicit
+  states — closed, following the focused word, and pinned to an entry from a
+  headword search. State is synchronised in `Update`, so `View` never writes to
+  the model. An exact tag query renders the entry as a compact banner and lists
+  the tagged verses as its results, each row naming the surface form from the
+  corpus span;
+- overlays for help, command palette, translations, and heatmap.
 
 Overlays route keys before normal screens. `Ctrl-H`/`F2` is handled before
 focus routing so the heatmap works while the omnibox owns `H`. `v` remains the

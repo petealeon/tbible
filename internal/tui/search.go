@@ -14,6 +14,7 @@ import (
 	"github.com/petealeon/tbible/v2/internal/ref"
 	"github.com/petealeon/tbible/v2/internal/search"
 	"github.com/petealeon/tbible/v2/internal/store"
+	"github.com/petealeon/tbible/v2/internal/strongs"
 )
 
 type rowKind int
@@ -28,6 +29,7 @@ const (
 	rowHistory
 	rowSaved
 	rowCommand
+	rowStrongs
 )
 
 // rowBody caches a row's rendered snippet. Rows are rebuilt with every query,
@@ -53,6 +55,9 @@ type row struct {
 	key       string
 	command   string
 	scopeName string
+	// matchTag/matchWord mark a verse row produced by an exact Strong's tag.
+	matchTag  string
+	matchWord string
 	score     float64
 	at        time.Time
 	eventKind activity.Kind
@@ -82,7 +87,7 @@ var commandDefs = []commandDef{
 	{"strongs", "Toggle Strong's numbers", "Show or hide corpus-supplied inline Strong's tags", "s"},
 	{"strongs-next", "Next Strong's word", "Highlight the next tagged word in the focused verse", "w"},
 	{"strongs-prev", "Previous Strong's word", "Highlight the previous tagged word in the focused verse", "W"},
-	{"strongs-entry", "Strong's dictionary", "Open the focused Strong's entry", "K"},
+	{"strongs-entry", "Strong's Pane", "Open the pane for the focused word or entry", "d / K"},
 	{"sidebar", "Toggle reader sidebar", "Chapter and bookmark details", "Ctrl-B"},
 	{"translations", "Translations", "Choose primary and parallel translations; manage packs", "T"},
 	{"refresh-catalog", "Refresh translation catalog", "Check for packs (explicit network action)", "Translations · U"},
@@ -98,6 +103,11 @@ var commandDefs = []commandDef{
 
 func (m *model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
+	if m.strongs.isOpen() && m.resultsFocused {
+		if cmd, ok := m.handleStrongsPaneKey(key); ok {
+			return cmd
+		}
+	}
 	if key == "ctrl+p" {
 		m.openPalette()
 		return nil
@@ -152,7 +162,7 @@ func (m *model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		case "s":
 			return m.runCommand("strongs")
-		case "K":
+		case "d", "K":
 			return m.runCommand("strongs-entry")
 		case "w":
 			return m.moveStrongsFocus(1)
@@ -172,11 +182,13 @@ func (m *model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 			m.helpScroll = 0
 			return nil
 		case "/", "ctrl+g":
+			m.closeStrongs()
 			m.resultsFocused = false
 			m.input.Focus()
 			return textinput.Blink
 		}
 		if isPrintable(msg) {
+			m.closeStrongs()
 			m.resultsFocused = false
 			m.input.Focus()
 			var cmd tea.Cmd
@@ -205,6 +217,7 @@ func (m *model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 
 	switch key {
 	case "esc":
+		m.closeStrongs()
 		if m.input.Value() != "" {
 			m.input.SetValue("")
 			m.rebuild()
@@ -239,6 +252,7 @@ func (m *model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	if m.input.Value() != m.query {
+		m.closeStrongs()
 		m.rebuild()
 	}
 	return cmd
@@ -314,27 +328,41 @@ func (m *model) activate() tea.Cmd {
 		return textinput.Blink
 	case rowCommand:
 		return m.runCommand(r.command)
+	case rowStrongs:
+		return m.openStrongsTag(r.key)
 	}
 	return nil
 }
 
 func (m *model) rebuild() {
-	prev := ""
-	if m.sel >= 0 && m.sel < len(m.flat) {
-		prev = rowIdentity(m.flat[m.sel])
-	}
 	m.query = m.input.Value()
+	q := strings.TrimSpace(m.query)
+	m.resultKind = resultNone
+	m.resultTag = ""
 	m.sections = nil
 	m.flat = nil
 	m.matchQuery = search.Query{}
 	m.lastResult = search.Result{}
-	if strings.TrimSpace(m.query) == "" {
+
+	// An exact tag has one clear answer: its verses. Never restore a selection
+	// from the previous query, which could be the old entry row itself.
+	exactTag := false
+	if sq, ok := strongs.ParseQuery(q); ok && sq.Kind == strongs.QueryTag {
+		exactTag = true
+	}
+	prev := ""
+	if !exactTag && m.sel >= 0 && m.sel < len(m.flat) {
+		prev = rowIdentity(m.flat[m.sel])
+	}
+	if q == "" {
 		m.buildHome()
 	} else {
-		m.buildQuery(strings.TrimSpace(m.query))
+		m.buildQuery(q)
 	}
 	m.layoutRows()
-	if prev != "" {
+	if exactTag {
+		m.sel, m.scroll = 0, 0
+	} else if prev != "" {
 		found := false
 		for i := range m.flat {
 			if rowIdentity(m.flat[i]) == prev {
@@ -484,6 +512,13 @@ func (m *model) rowFromItem(kind rowKind, it store.VerseItem) (row, bool) {
 }
 
 func (m *model) buildQuery(q string) {
+	if sq, ok := strongs.ParseQuery(q); ok {
+		m.buildStrongsQuery(sq)
+		m.addSection("Library", m.libraryMatches(q))
+		m.addSection("Commands", m.matchingCommands(q, 6))
+		return
+	}
+
 	refs, refErr := ref.Parse(m.bible, q, m.currentBook)
 	if refErr == nil {
 		var rows []row
@@ -535,6 +570,7 @@ func (m *model) buildQuery(q string) {
 		})
 		m.lastResult = res
 		m.matchQuery = res.Query
+		m.resultKind = resultWords
 		var rows []row
 		for _, h := range res.Hits {
 			v := &m.bible.Verses[h.Verse]
@@ -594,6 +630,79 @@ func (m *model) buildQuery(q string) {
 			summary += " · relaxed (not all terms matched)"
 		}
 		m.interpretation = summary
+	}
+}
+
+// buildStrongsQuery turns an exact tag into the verses carrying it, or a
+// lexicon headword query into a list of dictionary entries. A tag fills
+// lastResult with its complete concordance so the inline and full heatmaps
+// work without a word search. The entry itself is a banner above the verses,
+// not a result row competing with them for the cursor.
+func (m *model) buildStrongsQuery(sq strongs.Query) {
+	switch sq.Kind {
+	case strongs.QueryTag:
+		res := m.strongsResult(sq.Tag)
+		m.lastResult = res
+		m.matchQuery = search.Query{}
+		m.resultKind = resultTag
+		m.resultTag = sq.Tag
+
+		var verses []row
+		for _, h := range res.Hits {
+			v := &m.bible.Verses[h.Verse]
+			bk := m.bible.BookByID(v.BookID)
+			name := "?"
+			if bk != nil {
+				name = bk.Name
+			}
+			rr := ref.Reference{BookID: v.BookID, Chapter: v.Chapter, Verse: v.Number}
+			verses = append(verses, row{
+				kind:      rowVerse,
+				ref:       rr,
+				verse:     h.Verse,
+				label:     fmt.Sprintf("%s %d:%d", name, v.Chapter, v.Number),
+				text:      v.Text,
+				key:       rr.Key(),
+				score:     h.Score,
+				matchTag:  sq.Tag,
+				matchWord: matchedWords(v, sq.Tag),
+			})
+		}
+		m.addSection("Verses", verses)
+
+		st := m.strongsStats(sq.Tag)
+		if st.verses == 0 {
+			m.interpretation = fmt.Sprintf("Strong's %s · not tagged in %s", sq.Tag, m.translationLabel())
+		} else {
+			m.interpretation = fmt.Sprintf("Strong's %s · %s · %d occurrences · %s",
+				sq.Tag, verseCount(st.verses), st.occurrences, m.translationLabel())
+		}
+
+	case strongs.QueryHeadword:
+		m.lastResult = search.Result{}
+		m.matchQuery = search.Query{}
+		dict := m.dictionary()
+		var rows []row
+		if dict != nil {
+			for _, e := range dict.Search(sq.Term, 20) {
+				text := e.Gloss
+				if text == "" {
+					text = e.Definition
+				}
+				rows = append(rows, row{
+					kind:  rowStrongs,
+					label: e.Tag() + "  " + e.Lemma,
+					text:  text + "  " + m.strongsRowSummary(e.Tag()),
+					key:   e.Tag(),
+				})
+			}
+		}
+		m.addSection("Strong's", rows)
+		if len(rows) == 0 {
+			m.interpretation = fmt.Sprintf("Strong's lexicon · no entries for %q", sq.Term)
+		} else {
+			m.interpretation = fmt.Sprintf("Strong's lexicon · %s · %d entries", sq.Term, len(rows))
+		}
 	}
 }
 
@@ -729,8 +838,20 @@ func (m *model) renderRow(r *row, width int, selected bool) string {
 	if r.body.ready && r.body.avail == avail && r.body.epoch == epoch {
 		body = r.body.text
 	} else {
-		switch r.kind {
-		case rowCommand, rowSaved:
+		switch {
+		case r.matchTag != "":
+			// A number alone does not tell the reader which word it found.
+			// Lead with the surface form from the tagged span, then the verse.
+			word := "“" + r.matchWord + "”"
+			if r.matchWord == "" {
+				word = r.matchTag
+			}
+			word = runewidthTruncate(word, max(4, avail-6))
+			w := min(displayWidth(word)+1, avail-4)
+			body = styledLabel.render(word) + " " +
+				highlightWords(makeSnippet(r.text, m.matchQuery, max(4, avail-w-1)), m.matchQuery)
+			body = truncateANSI(body, avail)
+		case r.kind == rowCommand || r.kind == rowSaved:
 			body = styledMuted.render(runewidthTruncate(r.text, avail))
 		default:
 			snip := makeSnippet(r.text, m.matchQuery, avail)
@@ -751,7 +872,8 @@ func (m *model) emptyResultLines() []string {
 		mutedStyle.Render("No matches."),
 		"",
 		mutedStyle.Render("Try a reference like John 3:16, a book name like Romans,"),
-		mutedStyle.Render("a word like shepherd, or a phrase in \"double quotes\"."),
+		mutedStyle.Render("a word like shepherd, a phrase in \"double quotes\","),
+		mutedStyle.Render("a Strong's number like H7225, or strongs:love."),
 	}
 }
 
@@ -885,6 +1007,13 @@ func (m *model) previewLines(width, height int) []string {
 }
 
 func (m *model) renderPreview(width, height int) []string {
+	if r, ok := m.focusedRow(); ok && r.kind == rowStrongs {
+		return m.renderStrongsPreview(r.key, width, height)
+	}
+	matchTag, matchWord := "", ""
+	if r, ok := m.focusedRow(); ok {
+		matchTag, matchWord = r.matchTag, r.matchWord
+	}
 	var lines []string
 	r, v, ok := m.focusedVerse()
 	if !ok {
@@ -904,6 +1033,13 @@ func (m *model) renderPreview(width, height int) []string {
 		rangeVerses = len(verses)
 	}
 	lines = append(lines, styledSection.render("PREVIEW"), "", styledLabel.render(label), "")
+	if matchTag != "" {
+		word := matchWord
+		if word == "" {
+			word = matchTag
+		}
+		lines = append(lines, mutedStyle.Render("Strong's "+matchTag+" · “"+word+"”"), "")
+	}
 	for _, h := range v.Headings() {
 		style := styledHead
 		if h.Kind == "title" {
@@ -917,15 +1053,22 @@ func (m *model) renderPreview(width, height int) []string {
 	// translation's whole tag table, which is a third of its resident size.
 	var strongs []corpus.StrongSpan
 	active := -1
-	if m.showStrongs {
+	showTags := m.showStrongs
+	if showTags {
 		strongs = v.Strongs()
 		if _, idx, _, ok := m.focusedStrongs(); ok {
 			active = idx
 		}
 	}
-	ranges := wrapVerseRanges(v.Text, width, strongs, m.showStrongs)
+	if matchTag != "" {
+		strongs = v.Strongs()
+		if i := spanIndexForTag(strongs, matchTag); i >= 0 {
+			active, showTags = i, true
+		}
+	}
+	ranges := wrapVerseRanges(v.Text, width, strongs, showTags)
 	for _, rg := range ranges {
-		lines = append(lines, renderVerseRange(v.Text, rg.Start, rg.End, v.Italics(), v.RedLetter(), strongs, active, m.showStrongs))
+		lines = append(lines, renderVerseRange(v.Text, rg.Start, rg.End, v.Italics(), v.RedLetter(), strongs, active, showTags))
 	}
 	if len(m.parallel) > 0 {
 		lines = append(lines, "")
@@ -943,7 +1086,7 @@ func (m *model) renderPreview(width, height int) []string {
 		}
 	}
 	if m.showStrongs {
-		summary := m.strongsSummary(v, width)
+		summary := m.strongsSummaryWithHints(v, width)
 		if len(summary) > 0 {
 			lines = append(lines, "")
 			lines = append(lines, summary...)
@@ -987,79 +1130,106 @@ func (m *model) searchView() string {
 	line2 := inputLine + strings.Repeat(" ", gap) + chip
 	interp := mutedStyle.Render(truncateANSI(m.interpretation, m.width))
 
+	// An exact tag spends one line on its entry banner, so the result window
+	// gives up one line to keep the screen the same height.
+	banner := ""
+	if m.resultKind == resultTag && m.resultTag != "" {
+		banner = m.strongsBannerLine(m.resultTag, m.width)
+	}
 	avail := max(1, m.height-6)
+	if banner != "" {
+		avail = max(1, m.height-7)
+	}
+	var dock strongsPaneDock
+	if m.strongs.isOpen() {
+		dock = strongsDock(m.width, avail)
+		avail = dock.bodyH
+	}
 	m.ensureVisible(avail)
 	total := m.resultLineCount()
 	start := min(m.scroll, max(0, total-1))
 	end := min(total, start+avail)
 
-	hasPreview := m.width >= 110
-	resW, prevW := m.width, 0
-	if hasPreview {
-		resW = (m.width*3)/5 - 1
-		prevW = m.width - resW - 3
-		if prevW <= 20 {
-			resW, prevW, hasPreview = m.width, 0, false
+	var block string
+	if m.strongs.isOpen() {
+		if dock.side {
+			rows := m.resultWindow(dock.bodyW, start, end)
+			pane := m.strongsPaneLines(dock.paneW, dock.paneH)
+			block = joinDockText(fitLines(rows, dock.bodyW, avail), dock.bodyW, pane)
+		} else {
+			rows := m.resultWindow(m.width, start, end)
+			pane := m.strongsPaneLines(max(1, m.width), dock.paneH)
+			block = stackedDockText(fitLines(rows, m.width, avail), pane, m.width)
 		}
-	}
-	rows := m.resultWindow(m.width, start, end)
-	var lines []string
-
-	if !hasPreview {
-		lines = fitLineSlice(rows, resW, avail)
 	} else {
-		stacked := m.stackedSearchLayout()
-		if stacked {
-			m.syncHeatmap()
-		}
-		previewH := avail
-		var heat []string
-		if stacked {
-			previewH = max(10, (avail*60)/100)
-			heatH := avail - previewH - 1
-			if heatH >= 8 {
-				heat = m.inlineHeatmapLines(prevW, heatH)
-			} else {
-				previewH, heat = avail, nil
+		hasPreview := m.width >= 110
+		resW, prevW := m.width, 0
+		if hasPreview {
+			resW = (m.width*3)/5 - 1
+			prevW = m.width - resW - 3
+			if prevW <= 20 {
+				resW, prevW, hasPreview = m.width, 0, false
 			}
 		}
-		right := m.previewLines(prevW, previewH)
-		if len(right) < previewH {
-			right = append(right, make([]string, previewH-len(right))...)
-		}
-		// Only the preview lines need clipping here; the heatmap fits itself.
-		rightN := len(right)
-		if heat != nil {
-			right = append(right, readerRule.Render(strings.Repeat("─", prevW)))
-			right = append(right, heat...)
-		}
-		// Clip each result row once and keep the width it kept, so padding it
-		// into the column does not parse the same styled line a second time.
-		lines = make([]string, 0, avail)
-		rule := readerRule.Render("│")
-		for i := 0; i < avail; i++ {
-			var left string
-			if i < len(rows) {
-				line, w := clipCells(rows[i], resW)
-				left = line + strings.Repeat(" ", max(0, resW-w))
-			} else {
-				left = strings.Repeat(" ", resW)
-			}
-			line := left + " " + rule + " "
-			switch {
-			case i < rightN:
-				line += truncateANSI(right[i], prevW)
-			case i < len(right):
-				line += right[i]
-			}
-			lines = append(lines, line)
-		}
-	}
-	block := strings.Join(lines, "\n")
+		rows := m.resultWindow(m.width, start, end)
+		var lines []string
 
-	hints := actionHints(m.width) + " · ↑↓ · Enter open · H map · f scope · ? help"
+		if !hasPreview {
+			lines = fitLineSlice(rows, resW, avail)
+		} else {
+			stacked := m.stackedSearchLayout()
+			if stacked {
+				m.syncHeatmap()
+			}
+			previewH := avail
+			var heat []string
+			if stacked {
+				previewH = max(10, (avail*60)/100)
+				heatH := avail - previewH - 1
+				if heatH >= 8 {
+					heat = m.inlineHeatmapLines(prevW, heatH)
+				} else {
+					previewH, heat = avail, nil
+				}
+			}
+			right := m.previewLines(prevW, previewH)
+			if len(right) < previewH {
+				right = append(right, make([]string, previewH-len(right))...)
+			}
+			// Only the preview lines need clipping here; the heatmap fits itself.
+			rightN := len(right)
+			if heat != nil {
+				right = append(right, readerRule.Render(strings.Repeat("─", prevW)))
+				right = append(right, heat...)
+			}
+			// Clip each result row once and keep the width it kept, so padding it
+			// into the column does not parse the same styled line a second time.
+			lines = make([]string, 0, avail)
+			rule := readerRule.Render("│")
+			for i := 0; i < avail; i++ {
+				var left string
+				if i < len(rows) {
+					line, w := clipCells(rows[i], resW)
+					left = line + strings.Repeat(" ", max(0, resW-w))
+				} else {
+					left = strings.Repeat(" ", resW)
+				}
+				line := left + " " + rule + " "
+				switch {
+				case i < rightN:
+					line += truncateANSI(right[i], prevW)
+				case i < len(right):
+					line += right[i]
+				}
+				lines = append(lines, line)
+			}
+		}
+		block = strings.Join(lines, "\n")
+	}
+
+	hints := actionHints(m.width) + " · ↑↓ · Enter open · H Heatmap · f scope · ? help"
 	if m.width >= 110 {
-		hints = "Enter open · ↑↓ select · Tab section · " + actionHints(m.width) + " · H full heatmap · f scope · / edit · L library · ? help"
+		hints = "Enter open · ↑↓ select · Tab section · " + actionHints(m.width) + " · H Heatmap · f scope · / edit · L library · ? help"
 	}
 	if !m.resultsFocused {
 		hints = "Type · Enter open · ↓ results · Ctrl-S save · Esc clear · ? help"
@@ -1067,15 +1237,14 @@ func (m *model) searchView() string {
 			hints = "Type to search · Enter open · ↓ results · Tab section · Ctrl-S save · Esc clear · Ctrl-P commands"
 		}
 	}
-	if m.showStrongs && m.resultsFocused {
-		switch {
-		case m.width >= 120:
-			hints = "Enter open · ↑↓ select · Tab section · y copy · b bookmark · n note · w/W word · K entry · H map · f scope · ? help"
-		case m.width >= 100:
-			hints = "Enter open · ↑↓ select · y copy · b bookmark · n note · w/W word · K entry · H map · ? help"
-		default:
-			hints = "y copy · b mark · n note · w/W word · K entry · ↑↓ · Enter open · ? help"
-		}
+	if m.strongs.isOpen() {
+		hints = strongsPaneHints("↑↓ select · Enter open · ? help")
+	} else if m.showStrongs && m.resultsFocused {
+		hints = withStrongsHints(hints)
 	}
-	return header + "\n" + truncateANSI(line2, m.width) + "\n" + interp + "\n\n" + block + "\n" + m.footer(hints)
+	top := header + "\n" + truncateANSI(line2, m.width) + "\n" + interp
+	if banner != "" {
+		top += "\n" + banner
+	}
+	return top + "\n\n" + block + "\n" + m.footer(hints)
 }

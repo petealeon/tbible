@@ -56,12 +56,30 @@ func (m *model) readerBodyHeight() int {
 	return max(1, m.height-5)
 }
 
-func (m *model) readerContentWidth() int {
+func (m *model) readerSidebarVisible() bool {
+	return m.sidebar && m.width >= 100
+}
+
+// readerDock reserves room for the Strong's pane. The reader sidebar is part
+// of the body, so the pane decision is made against the text column that is
+// actually left over.
+func (m *model) readerDock() strongsPaneDock {
 	w := m.width
-	if m.sidebar && m.width >= 100 {
+	if m.readerSidebarVisible() {
 		w -= 31
 	}
-	return max(20, w)
+	if !m.strongs.isOpen() {
+		return strongsPaneDock{bodyW: max(1, w), bodyH: m.readerBodyHeight()}
+	}
+	return strongsDock(w, m.readerBodyHeight())
+}
+
+func (m *model) readerContentWidth() int {
+	return max(20, m.readerDock().bodyW)
+}
+
+func (m *model) readerViewHeight() int {
+	return max(1, m.readerDock().bodyH)
 }
 
 func (m *model) readerChapter() *corpus.Chapter {
@@ -336,6 +354,9 @@ func padLeft(s string, width int) string {
 
 func (m *model) handleReaderKey(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
+	if cmd, ok := m.handleStrongsPaneKey(key); ok {
+		return cmd
+	}
 	// A completed selection is discarded as soon as the reader moves on, so a
 	// stale range cannot silently capture a later copy or bookmark.
 	if !m.selecting && m.selAnchor.BookID != 0 && isReaderMove(key) {
@@ -362,7 +383,7 @@ func (m *model) readerKey(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
 	maxVerse := m.readerMaxVerse()
 	contentW := m.readerContentWidth()
-	avail := m.readerBodyHeight()
+	avail := m.readerViewHeight()
 
 	switch key {
 	case "j", "down":
@@ -415,7 +436,7 @@ func (m *model) readerKey(msg tea.KeyMsg) tea.Cmd {
 		return m.runCommand("footnotes")
 	case "s":
 		return m.runCommand("strongs")
-	case "K":
+	case "d", "K":
 		return m.runCommand("strongs-entry")
 	case "w":
 		return m.moveStrongsFocus(1)
@@ -568,8 +589,9 @@ func testamentName(t uint8) string {
 func (m *model) readerView() string {
 	header := m.headerLine(m.headerLeft(), m.headerRight())
 	nav := m.readerNav()
-	avail := m.readerBodyHeight()
-	contentW := m.readerContentWidth()
+	dock := m.readerDock()
+	avail := dock.bodyH
+	contentW := dock.bodyW
 
 	lines, verseLine := m.readerLayout(contentW)
 	m.ensureReaderCursor(verseLine, avail)
@@ -583,7 +605,7 @@ func (m *model) readerView() string {
 	end := min(len(texts), start+avail)
 	block := fitLines(texts[start:end], contentW, avail)
 
-	if m.sidebar && m.width >= 100 {
+	if m.readerSidebarVisible() {
 		sideW := 30
 		side := fitLines(m.readerSidebar(sideW-2, avail), sideW-2, avail)
 		rl := strings.Split(block, "\n")
@@ -596,6 +618,21 @@ func (m *model) readerView() string {
 		block = strings.Join(joined, "\n")
 	}
 
+	if m.strongs.isOpen() {
+		if dock.side {
+			bodyW := contentW
+			if m.readerSidebarVisible() {
+				bodyW += 31
+			}
+			pane := m.strongsPaneLines(dock.paneW, dock.paneH)
+			block = joinDockText(block, bodyW, pane)
+		} else {
+			paneW := max(1, m.width)
+			pane := m.strongsPaneLines(paneW, dock.paneH)
+			block = stackedDockText(block, pane, paneW)
+		}
+	}
+
 	hints := actionHints(m.width) + " · j/k verse · V select · [/] chapter · i notes · / search · ? help"
 	if m.selecting {
 		hints = "PASSAGE SELECTED · j/k extend · [/] next chapter · y copy · V finish · Esc cancel"
@@ -604,16 +641,19 @@ func (m *model) readerView() string {
 	} else if m.width < 100 {
 		hints = actionHints(m.width) + " · j/k verse · V select · i notes · ? help"
 	}
-	if m.showStrongs {
-		switch {
-		case m.selecting:
-			hints = "PASSAGE SELECTED · j/k extend · w/W word · y copy · V finish · Esc cancel"
-		case m.width >= 120:
-			hints = "y copy · b bookmark · n note · w/W word · K entry · j/k verse · V select · [/] chapter · i notes · / search · ? help"
-		case m.width >= 100:
-			hints = "y copy · b bookmark · n note · w/W word · K entry · j/k verse · V select · [/] chapter · ? help"
-		default:
-			hints = "y copy · b mark · n note · w/W word · K entry · j/k verse · V select · ? help"
+	if m.strongs.isOpen() {
+		tail := "j/k verse · ? help"
+		if m.selecting {
+			tail = "j/k extend · y copy · V finish"
+		} else if m.width >= 100 {
+			tail = "j/k verse · V select · / search · ? help"
+		}
+		hints = strongsPaneHints(tail)
+	} else if m.showStrongs {
+		if m.selecting {
+			hints = "PASSAGE SELECTED · j/k extend · w/W Word · y copy · V finish · Esc cancel"
+		} else {
+			hints = withStrongsHints(hints)
 		}
 	}
 	return header + "\n" + nav + "\n\n" + block + "\n" + m.footer(hints)

@@ -330,6 +330,7 @@ func (m *model) setPrimary(id string) tea.Cmd {
 		m.setStatus("Cannot open translation: "+err.Error(), true)
 		return nil
 	}
+	m.closeStrongs()
 	m.bible, m.index, m.translationID = b, ix, id
 	m.loadParallel()
 	m.rebuildTransRows()
@@ -382,6 +383,7 @@ func (m *model) removePack(id string) tea.Cmd {
 	if m.translationID == id {
 		b, ix, err := m.packLib.Get(library.KJVId)
 		if err == nil {
+			m.closeStrongs()
 			m.bible, m.index, m.translationID = b, ix, library.KJVId
 		}
 	}
